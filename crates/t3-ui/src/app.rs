@@ -50,12 +50,12 @@ impl EggspireApp {
     pub fn new(state: AppState, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let main_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Tulis instruksi untuk agen… (Enter kirim, Shift Enter baris baru)")
+                .placeholder("Lanjutkan perintah. @ untuk file, / untuk command")
                 .submit_on_enter(true)
         });
         let split_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Balas thread ini…")
+                .placeholder("Lanjutkan perintah")
                 .submit_on_enter(true)
         });
         let search_input =

@@ -1,15 +1,21 @@
+//! Thread screen from the target images: the conversation in the center
+//! panel, "Perlu kamu" (approval, changed files, checkpoints) on the right,
+//! or a second thread in a 520px split pane.
+
 use crate::app::EggspireApp;
+use crate::assets::icon;
 use crate::state::ActiveScreen;
-use crate::theme::{BUTTON_RADIUS, EggspireTheme, FONT_FAMILY, PANEL_GAP, SPLIT_PANEL_WIDTH};
-use crate::views::{
-    ghost_button, primary_button, secondary_button, single_line_thread_header, surface_panel,
+use crate::theme::{BUTTON_RADIUS, EggspireTheme, FONT_FAMILY, PANEL_GAP, PANEL_RADIUS, SPLIT_PANEL_WIDTH};
+use crate::views::kit::{
+    add_del, block_title, bubble, btn_outline, btn_solid, card, header, kbd, kv, line, panel_body,
+    rich, side_panel,
 };
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::{
-    Context, Div, InteractiveElement, ParentElement, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt, div, px,
+    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, TestSupportExt, div, px, svg,
 };
-use t3_proto::{MessageRole, ThreadDetailState};
+use t3_proto::{MessageRole, PendingApproval, ThreadDetailState};
 
 pub fn render_thread_screen(
     app: &EggspireApp,
@@ -20,130 +26,43 @@ pub fn render_thread_screen(
         Some(id) if !app.state.drafting_new_task => id,
         _ => return render_new_task(app, theme, cx),
     };
-    let detail = app.state.store.thread_detail(&active_id).unwrap_or_else(|| {
-        let mut d = ThreadDetailState::default();
-        d.shell.id = active_id.clone();
-        d.shell.title = "Memuat thread…".to_string();
-        d
-    });
+    let detail = load(app, &active_id);
+    let split_id = app.state.split_thread_id.clone();
 
-    let model_name_owned = app.state.model_label(
+    let tid_split = active_id.clone();
+    let actions = vec![
+        btn_outline(theme, "btn-open-split", "Split", None)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.open_split(&tid_split);
+                cx.notify();
+            }))
+            .test_support()
+            .into_any_element(),
+        btn_outline(theme, "btn-open-diff", "Diff", Some("D"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.open_diff();
+                cx.notify();
+            }))
+            .test_support()
+            .into_any_element(),
+    ];
+    // With a split pane open the header keeps only the title, as in the target.
+    let actions = if split_id.is_some() { vec![] } else { actions };
+
+    let model = app.state.model_label(
         &detail.shell.model_selection.provider,
         &detail.shell.model_selection.model,
     );
-    let model_name = model_name_owned.as_str();
+    // The approval sits in the right panel; with a split open it moves inline.
+    let inline_approval = split_id.is_some();
+    let main = card(theme)
+        .child(header(theme, detail.shell.title.clone(), Some(model), actions))
+        .child(stream(app, &detail, &active_id, false, inline_approval, &app.main_scroll, theme, cx))
+        .child(composer(app, false, &active_id, detail.is_running(), theme, cx));
 
-    // Main thread header: single-line `Judul / Nama model` + action controls
-    let tid_split = active_id.clone();
-    let header = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .px(px(20.0))
-        .py(px(14.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .min_w_0()
-                .child(ghost_button(
-                    "btn-back-main",
-                    "← Daftar kerja",
-                    theme,
-                    |this, _, _, cx| {
-                        this.state.active_screen = ActiveScreen::Main;
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .child(single_line_thread_header(&detail.shell.title, model_name, theme)),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .flex_shrink_0()
-                .child(ghost_button(
-                    "btn-toggle-terminal",
-                    if app.state.terminal_drawer_open {
-                        "Tutup terminal"
-                    } else {
-                        "Terminal"
-                    },
-                    theme,
-                    |this, _, _, cx| {
-                        this.state.toggle_terminal();
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .child(ghost_button(
-                    "btn-fork-thread",
-                    "Fork",
-                    theme,
-                    |this, _, _, cx| {
-                        this.state.fork_active_thread();
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .child(ghost_button(
-                    "btn-open-split",
-                    "Split",
-                    theme,
-                    move |this, _, _, cx| {
-                        this.state.open_split(&tid_split);
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .child(secondary_button(
-                    "btn-open-diff",
-                    "Diff",
-                    Some("D"),
-                    theme,
-                    |this, _, _, cx| {
-                        this.state.open_diff();
-                        cx.notify();
-                    },
-                    cx,
-                )),
-        );
-
-    let messages_area =
-        render_message_stream(&detail, &active_id, false, &app.main_scroll, theme, cx);
-
-    // Edge-to-edge composer strip at bottom of main panel (distinct tint from canvas)
-    let main_composer = render_composer_strip(
-        app,
-        false,
-        &active_id,
-        app.state.selected_model_label(),
-        app.state.permission_label().to_string(),
-        detail.is_running(),
-        theme.main_composer_bg,
-        theme,
-        cx,
-    );
-
-    let main_panel = surface_panel(theme.main_panel_bg, theme.border)
-        .flex_1()
-        .h_full()
-        .child(header)
-        .child(messages_area)
-        .child(main_composer);
-
-    // Right panel: either 520px Split thread OR normal Thread Inspector (files + checkpoints + subagents + terminal)
-    let right_panel = if let Some(split_id) = app.state.split_thread_id.clone() {
-        render_split_panel(app, &split_id, theme, cx)
-    } else {
-        render_inspector_panel(app, &detail, theme, cx)
+    let right = match split_id {
+        Some(id) => split_pane(app, &id, theme, cx),
+        None => inspector(app, &detail, &active_id, theme, cx),
     };
 
     div()
@@ -152,295 +71,399 @@ pub fn render_thread_screen(
         .size_full()
         .gap(px(PANEL_GAP))
         .font_family(FONT_FAMILY)
-        .child(main_panel)
-        .child(right_panel)
+        .child(main)
+        .child(right)
 }
 
-fn render_message_stream(
+fn load(app: &EggspireApp, id: &str) -> ThreadDetailState {
+    app.state.store.thread_detail(id).unwrap_or_else(|| {
+        let mut d = ThreadDetailState::default();
+        d.shell.id = id.to_string();
+        d.shell.title = "Memuat thread…".to_string();
+        d
+    })
+}
+
+/// "Claude mau menjalankan **npm test**", or the request's own title.
+fn approval_text(agent: &str, a: &PendingApproval) -> gpui_kit::StyledText {
+    if !a.command.is_empty() {
+        rich(&format!("{agent} mau menjalankan "), &a.command, "")
+    } else {
+        let what = if a.title.is_empty() {
+            a.detail.clone().unwrap_or_default()
+        } else {
+            a.title.clone()
+        };
+        rich(&what, "", "")
+    }
+}
+
+fn approval_buttons(
+    a: &PendingApproval,
+    thread_id: &str,
+    prefix: &str,
+    with_always: bool,
+    theme: &EggspireTheme,
+    cx: &mut Context<EggspireApp>,
+) -> Div {
+    let mut row = div().flex().items_center().gap(px(8.0));
+    if a.offers("decline") {
+        let tid = thread_id.to_string();
+        row = row.child(
+            btn_outline(theme, SharedString::from(format!("btn-decline-{prefix}")), "Tolak", Some("N"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.respond_approval(&tid, "decline");
+                    cx.notify();
+                }))
+                .test_support(),
+        );
+    }
+    if with_always && a.offers("acceptForSession") {
+        let tid = thread_id.to_string();
+        row = row.child(
+            btn_outline(theme, SharedString::from(format!("btn-always-{prefix}")), "Selalu", Some("A"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.respond_approval(&tid, "acceptForSession");
+                    cx.notify();
+                }))
+                .test_support(),
+        );
+    }
+    let tid = thread_id.to_string();
+    row.child(
+        btn_solid(theme, SharedString::from(format!("btn-allow-{prefix}")), "Izinkan", Some("Y"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.respond_approval(&tid, "accept");
+                cx.notify();
+            }))
+            .test_support(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream(
+    app: &EggspireApp,
     detail: &ThreadDetailState,
     thread_id: &str,
     is_split: bool,
+    inline_approval: bool,
     scroll: &ScrollHandle,
     theme: &EggspireTheme,
     cx: &mut Context<EggspireApp>,
 ) -> gpui_kit::Stateful<Div> {
-    let mut col = div()
-        .id(SharedString::from(if is_split { "messages-split" } else { "messages-main" }))
+    let pad = if is_split { 24.0 } else { 32.0 };
+    let bubble_bg = if is_split { theme.active_bg } else { theme.tile_bg };
+    let mut chat = div()
         .flex()
         .flex_col()
-        .flex_1()
-        .gap(px(14.0))
-        .px(px(20.0))
-        .py(px(12.0))
-        .overflow_y_scroll()
-        .track_scroll(scroll);
+        .gap(px(if is_split { 18.0 } else { 22.0 }))
+        .max_w(px(760.0));
 
     if !detail.loaded && detail.messages.is_empty() {
-        col = col.child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.text_muted)
-                .child("Memuat percakapan dari server…"),
+        chat = chat.child(
+            line("Memuat percakapan dari server…")
+                .text_size(px(15.0))
+                .text_color(theme.text_secondary),
         );
     }
 
     for msg in &detail.messages {
-        let role_label = match msg.role {
-            MessageRole::User => "Kamu",
-            MessageRole::Assistant => "Agen",
-            MessageRole::Tool => "Alat",
-            MessageRole::System => "Sistem",
-        };
-        let text_color = match msg.role {
-            MessageRole::User => theme.text,
-            MessageRole::Assistant => theme.text,
-            MessageRole::Tool | MessageRole::System => theme.text_secondary,
-        };
-        col = col.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .text_color(theme.text_muted)
-                                .child(role_label),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.text_muted)
-                                .child(msg.timestamp.clone().unwrap_or_default()),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .text_color(text_color)
-                        .child(msg.text.clone()),
-                ),
-        );
+        chat = chat.child(match msg.role {
+            MessageRole::User => bubble(theme, msg.text.clone(), bubble_bg, if is_split { 400.0 } else { 520.0 }),
+            MessageRole::Assistant => div()
+                .text_size(px(16.0))
+                .line_height(px(26.4))
+                .child(msg.text.clone()),
+            MessageRole::Tool | MessageRole::System => div()
+                .text_size(px(15.0))
+                .line_height(px(24.75))
+                .text_color(theme.text_secondary)
+                .child(msg.text.clone()),
+        });
     }
 
-    // Inline approval prompt (no nested box-in-box, clean tinted strip with Y / N / A shortcuts)
-    if let Some(approval) = &detail.pending_approval {
-        let tid_decline = thread_id.to_string();
-        let tid_always = thread_id.to_string();
-        let tid_allow = thread_id.to_string();
+    let agent = app.state.agent_name(&detail.shell.model_selection.provider);
+    if let Some(a) = detail.pending_approval.as_ref().filter(|_| inline_approval) {
         let prefix = if is_split { "split" } else { "main" };
-
-        col = col.child(
+        let question = if a.command.is_empty() {
+            rich("Izinkan ", if a.title.is_empty() { "langkah ini" } else { &a.title }, "?")
+        } else {
+            rich("Izinkan ", &a.command, "?")
+        };
+        chat = chat.child(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .p(px(14.0))
-                .rounded(px(BUTTON_RADIUS))
-                .bg(theme.child_panel_bg)
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(approval.title.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme.text_secondary)
-                        .child(
-                            if !approval.command.is_empty() {
-                                approval.command.clone()
-                            } else {
-                                approval.detail.clone().unwrap_or_default()
-                            },
-                        ),
-                )
-                .child({
-                    let mut row = div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .pt(px(4.0));
-                    if approval.offers("decline") {
-                        row = row.child(secondary_button(
-                            SharedString::from(format!("btn-decline-{prefix}")),
-                            "Tolak",
-                            Some("N"),
-                            theme,
-                            move |this, _, _, cx| {
-                                this.state.respond_approval(&tid_decline, "decline");
-                                cx.notify();
-                            },
-                            cx,
-                        ));
-                    }
-                    if approval.offers("acceptForSession") {
-                        row = row.child(secondary_button(
-                            SharedString::from(format!("btn-always-{prefix}")),
-                            "Selalu",
-                            Some("A"),
-                            theme,
-                            move |this, _, _, cx| {
-                                this.state.respond_approval(&tid_always, "acceptForSession");
-                                cx.notify();
-                            },
-                            cx,
-                        ));
-                    }
-                    row.child(primary_button(
-                            SharedString::from(format!("btn-allow-{prefix}")),
-                            "Izinkan",
-                            Some("Y"),
-                            theme,
-                            move |this, _, _, cx| {
-                                this.state.respond_approval(&tid_allow, "accept");
-                                cx.notify();
-                            },
-                            cx,
-                        ))
-                }),
+                .items_center()
+                .gap(px(16.0))
+                .child(div().flex_1().min_w(px(0.0)).text_size(px(15.0)).line_height(px(22.5)).child(question))
+                .child(approval_buttons(a, thread_id, prefix, false, theme, cx)),
         );
     }
 
     if let Some(err) = detail.shell.last_error.clone().filter(|e| !e.is_empty()) {
-        col = col.child(
+        chat = chat.child(
             div()
-                .p(px(12.0))
-                .rounded(px(BUTTON_RADIUS))
-                .bg(theme.diff_del_bg)
-                .text_size(px(13.0))
-                .text_color(theme.text)
-                .child(format!("Agen berhenti dengan error: {err}")),
+                .text_size(px(15.0))
+                .line_height(px(24.75))
+                .text_color(theme.text_secondary)
+                .child(format!("{agent} berhenti: {err}")),
         );
     } else if detail.is_running() && detail.pending_approval.is_none() {
-        col = col.child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.text_muted)
-                .child("Agen sedang bekerja…"),
-        );
+        let status = detail
+            .shell
+            .last_activity_summary()
+            .filter(|_| false)
+            .unwrap_or_else(|| format!("{agent} sedang bekerja…"));
+        chat = chat.child(line(status).text_size(px(15.0)).text_color(theme.text_secondary));
     }
 
-    col
+    div()
+        .id(SharedString::from(if is_split { "messages-split" } else { "messages-main" }))
+        .flex_1()
+        .min_h(px(0.0))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .pt(px(24.0))
+        .px(px(pad))
+        .pb(px(24.0))
+        .child(chat)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_composer_strip(
+fn composer(
     app: &EggspireApp,
     is_split: bool,
     thread_id: &str,
-    model_label: String,
-    permission_label: String,
     is_running: bool,
-    composer_bg: gpui_kit::Hsla,
     theme: &EggspireTheme,
     cx: &mut Context<EggspireApp>,
 ) -> Div {
     let prefix = if is_split { "split" } else { "main" };
     let input = if is_split { &app.split_input } else { &app.main_input };
+    let bg = if is_split { theme.child_composer_bg } else { theme.child_panel_bg };
 
-    let mut left = div().flex().flex_row().items_center().gap(px(8.0));
-    if is_split {
-        left = left
-            .child(div().text_size(px(12.0)).text_color(theme.text_tertiary).child(model_label))
-            .child(div().text_size(px(12.0)).text_color(theme.text_tertiary).child(permission_label));
-    } else {
-        left = left
-            .child(ghost_button(
-                SharedString::from(format!("btn-model-{prefix}")),
-                model_label,
-                theme,
-                |this, _, _, cx| {
-                    this.state.cycle_model();
-                    cx.notify();
-                },
-                cx,
-            ))
-            .child(ghost_button(
-                SharedString::from(format!("btn-perm-{prefix}")),
-                permission_label,
-                theme,
-                |this, _, _, cx| {
-                    this.state.cycle_permission_mode();
-                    cx.notify();
-                },
-                cx,
-            ));
-    }
-
-    let mut right_actions = div().flex().flex_row().items_center().gap(px(6.0));
-    if is_running {
+    let mut right = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
+    let waiting = app
+        .state
+        .store
+        .thread_detail(thread_id)
+        .is_some_and(|d| d.pending_approval.is_some());
+    if is_running && !waiting {
+        // Stopping an agent has no other control, so it shows while one runs.
         let tid = thread_id.to_string();
-        right_actions = right_actions.child(secondary_button(
-            SharedString::from(format!("btn-stop-{prefix}")),
-            "Hentikan",
-            None,
-            theme,
-            move |this, _, _, cx| {
-                this.state.stop_thread(&tid);
-                cx.notify();
-            },
-            cx,
-        ));
+        right = right.child(
+            btn_outline(theme, SharedString::from(format!("btn-stop-{prefix}")), "Hentikan", None)
+                .h(px(36.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.stop_thread(&tid);
+                    cx.notify();
+                }))
+                .test_support(),
+        );
     }
-    right_actions = right_actions.child(primary_button(
-        SharedString::from(format!("btn-send-{prefix}")),
-        if is_running { "Antrikan" } else { "Kirim" },
-        Some("↵"),
-        theme,
-        move |this, _, window, cx| this.send(is_split, window, cx),
-        cx,
-    ));
+    right = right.child(
+        div()
+            .id(SharedString::from(format!("btn-send-{prefix}")))
+            .flex()
+            .items_center()
+            .h(px(36.0))
+            .px(px(14.0))
+            .rounded(px(BUTTON_RADIUS))
+            .bg(theme.btn_primary_bg)
+            .text_color(theme.btn_primary_fg)
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| this.send(is_split, window, cx)))
+            .child(line("Kirim"))
+            .child(kbd("Ctrl \u{21b5}"))
+            .test_support(),
+    );
 
     div()
+        .flex_shrink_0()
+        .bg(bg)
+        // The text box has its own 10px inset, so the text lines up with the page.
+        .pl(px(22.0))
+        .pr(px(32.0))
+        .py(px(18.0))
         .flex()
-        .flex_col()
-        .w_full()
-        .px(px(18.0))
-        .py(px(12.0))
-        .bg(composer_bg)
-        .border_t_1()
-        .border_color(theme.border)
+        .items_center()
+        .gap(px(12.0))
         .child(
             div()
-                .min_h(px(44.0))
-                .max_h(px(180.0))
-                .text_size(px(14.0))
-                .child(Textarea::new(input).appearance(false).h(px(64.0))),
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(15.0))
+                .child(Textarea::new(input).appearance(false).h(px(36.0))),
         )
-        .child(
+        .child(right)
+}
+
+fn inspector(
+    app: &EggspireApp,
+    detail: &ThreadDetailState,
+    thread_id: &str,
+    theme: &EggspireTheme,
+    cx: &mut Context<EggspireApp>,
+) -> Div {
+    let approval = detail.pending_approval.clone();
+    let title = if approval.is_some() { "Perlu kamu" } else { "Perubahan" };
+    let mut body = panel_body("inspector");
+
+    if let Some(a) = &approval {
+        let agent = app.state.agent_name(&detail.shell.model_selection.provider);
+        body = body.child(
             div()
                 .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .pt(px(8.0))
-                .child(left)
-                .child(right_actions),
-        )
+                .flex_col()
+                .gap(px(12.0))
+                .child(div().text_size(px(15.0)).line_height(px(22.5)).child(approval_text(&agent, a)))
+                .child(approval_buttons(a, thread_id, "main", true, theme, cx)),
+        );
+    }
+
+    let mut files = div().flex().flex_col().gap(px(10.0)).child(block_title(theme, "File diubah"));
+    if detail.changed_files.is_empty() {
+        files = files.child(line("Belum ada").text_size(px(14.0)).text_color(theme.text_tertiary));
+    }
+    for f in &detail.changed_files {
+        let path = f.path.clone();
+        files = files.child(
+            div()
+                .id(SharedString::from(format!("insp-file-{}", f.path)))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.selected_diff_file = Some(path.clone());
+                    this.state.active_screen = ActiveScreen::Diff;
+                    cx.notify();
+                }))
+                .child(kv(theme, f.path.clone(), add_del(theme, f.additions, f.deletions), false))
+                .test_support(),
+        );
+    }
+    body = body.child(files);
+
+    if !detail.checkpoints.is_empty() {
+        let mut cps = div().flex().flex_col().gap(px(10.0)).child(block_title(theme, "Checkpoint"));
+        // Newest first; older turns are dimmed.
+        for (i, cp) in detail.checkpoints.iter().rev().enumerate() {
+            let label = if cp.turn_count > 0 {
+                format!("Turn {}", cp.turn_count)
+            } else {
+                cp.label.split(" \u{b7} ").next().unwrap_or_default().to_string()
+            };
+            cps = cps.child(kv(
+                theme,
+                label,
+                line(cp.relative_time.clone()).text_color(theme.text_tertiary),
+                i > 0,
+            ));
+        }
+        body = body.child(cps);
+    }
+
+    if !detail.subagents.is_empty() {
+        let mut subs = div().flex().flex_col().gap(px(10.0)).child(block_title(theme, "Subagent"));
+        for s in &detail.subagents {
+            subs = subs.child(kv(
+                theme,
+                s.title.clone(),
+                line(s.status.clone()).text_color(theme.text_tertiary),
+                false,
+            ));
+        }
+        body = body.child(subs);
+    }
+
+    // Terminal drawer, opened with T.
+    if app.state.terminal_drawer_open {
+        let mut lines: Vec<String> = app
+            .state
+            .terminal_buffer
+            .lines()
+            .into_iter()
+            .map(|l| l.trim_end().to_string())
+            .collect();
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        let start = lines.len().saturating_sub(10);
+        let mut term = div()
+            .id("terminal-drawer")
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(block_title(theme, "Terminal"));
+        for l in lines.into_iter().skip(start) {
+            term = term.child(
+                div()
+                    .text_size(px(13.0))
+                    .font_family("monospace")
+                    .text_color(theme.text_secondary)
+                    .child(if l.is_empty() { " ".to_string() } else { l }),
+            );
+        }
+        body = body.child(term.child(Input::new(&app.terminal_input).id("input-terminal")).test_support());
+    }
+
+    side_panel(theme, 360.0, title).child(body)
 }
+
+fn split_pane(
+    app: &EggspireApp,
+    split_id: &str,
+    theme: &EggspireTheme,
+    cx: &mut Context<EggspireApp>,
+) -> Div {
+    let detail = load(app, split_id);
+    let model = app.state.model_label(
+        &detail.shell.model_selection.provider,
+        &detail.shell.model_selection.model,
+    );
+    let close = div()
+        .id("btn-close-split")
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(28.0))
+        .rounded(px(BUTTON_RADIUS))
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.close_split();
+            cx.notify();
+        }))
+        .child(svg().path(icon("close")).size(px(18.0)).text_color(theme.text_secondary))
+        .test_support()
+        .into_any_element();
+    let head = header(theme, detail.shell.title.clone(), Some(model), vec![close]).px(px(24.0));
+
+    div()
+        .w(px(SPLIT_PANEL_WIDTH))
+        .h_full()
+        .flex_shrink_0()
+        .bg(theme.child_panel_bg)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(px(PANEL_RADIUS))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(head)
+        .child(stream(app, &detail, split_id, true, true, &app.split_scroll, theme, cx))
+        .child(composer(app, true, split_id, detail.is_running(), theme, cx))
+}
+
 
 /// The "new task" form: pick a project, model, mode and branch, then write the first
 /// instruction. Sending creates the worktree and starts the agent on the server.
 fn render_new_task(app: &EggspireApp, theme: &EggspireTheme, cx: &mut Context<EggspireApp>) -> Div {
     let projects = app.state.store.projects();
-    let mut project_row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.0));
+    let mut project_row = div().flex().flex_row().flex_wrap().items_center().gap(px(8.0));
     if projects.is_empty() {
         project_row = project_row.child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.text_secondary)
-                .child("Belum ada proyek. Tambahkan path repo di Pengaturan."),
+            line("Belum ada project. Tambahkan path repo di Pengaturan.")
+                .text_size(px(15.0))
+                .text_color(theme.text_secondary),
         );
     }
     for p in projects {
@@ -448,337 +471,82 @@ fn render_new_task(app: &EggspireApp, theme: &EggspireTheme, cx: &mut Context<Eg
         let active = app.state.active_project_id.as_deref() == Some(p.id.as_str());
         let mut chip = div()
             .id(SharedString::from(format!("new-task-proj-{}", p.id)))
-            .px(px(10.0))
-            .py(px(5.0))
+            .flex()
+            .items_center()
+            .h(px(40.0))
+            .px(px(14.0))
             .rounded(px(BUTTON_RADIUS))
             .border_1()
-            .border_color(if active { theme.border_strong } else { theme.border })
-            .text_size(px(13.0))
-            .text_color(if active { theme.text } else { theme.text_tertiary })
+            .border_color(theme.border_strong)
+            .text_size(px(14.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.text)
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.state.active_project_id = Some(pid.clone());
                 cx.notify();
             }))
-            .child(p.title.clone());
+            .child(line(p.title.clone()));
         if active {
             chip = chip.bg(theme.active_bg);
         }
         project_row = project_row.child(chip.test_support());
     }
 
-    let header = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .px(px(20.0))
-        .py(px(14.0))
-        .child(ghost_button(
-            "btn-back-main",
-            "← Daftar kerja",
-            theme,
-            |this, _, _, cx| {
-                this.state.drafting_new_task = false;
-                this.state.active_screen = ActiveScreen::Main;
-                cx.notify();
-            },
-            cx,
-        ))
-        .child(single_line_thread_header("Tugas baru", &app.state.selected_model_label(), theme));
+    let model_btn = btn_outline(theme, "btn-model-main", app.state.selected_model_label(), None)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.cycle_model();
+            cx.notify();
+        }))
+        .test_support();
+    let perm_btn = btn_outline(theme, "btn-perm-main", app.state.permission_label().to_string(), None)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.cycle_permission_mode();
+            cx.notify();
+        }))
+        .test_support();
 
-    let label = |t: &'static str| {
+    let field = |title: &'static str, content: gpui_kit::AnyElement| {
         div()
-            .text_size(px(12.0))
-            .font_weight(gpui_kit::FontWeight::MEDIUM)
-            .text_color(theme.text_muted)
-            .child(t)
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(block_title(theme, title))
+            .child(content)
     };
 
     let body = div()
+        .id("new-task")
+        .flex_1()
+        .min_h(px(0.0))
+        .overflow_y_scroll()
+        .pt(px(24.0))
+        .px(px(32.0))
+        .pb(px(24.0))
         .flex()
         .flex_col()
-        .flex_1()
-        .gap(px(14.0))
-        .px(px(20.0))
-        .py(px(12.0))
-        .child(label("Proyek"))
-        .child(project_row)
-        .child(label("Branch worktree"))
-        .child(div().w(px(420.0)).child(Input::new(&app.branch_input).id("input-branch")))
-        .child(
+        .gap(px(28.0))
+        .child(field("Project", project_row.into_any_element()))
+        .child(field(
+            "Agen dan izin",
+            div().flex().gap(px(8.0)).child(model_btn).child(perm_btn).into_any_element(),
+        ))
+        .child(field(
+            "Branch worktree",
             div()
-                .text_size(px(13.0))
+                .w(px(420.0))
+                .text_size(px(14.0))
+                .child(Input::new(&app.branch_input).id("input-branch"))
+                .into_any_element(),
+        ))
+        .children(app.state.launch_pending.then(|| {
+            line("Membuat worktree dan memulai agen…")
+                .text_size(px(15.0))
                 .text_color(theme.text_secondary)
-                .child(if app.state.launch_pending {
-                    "Membuat worktree dan memulai agen…"
-                } else {
-                    "Agen bekerja di worktree terpisah, jadi beberapa tugas bisa jalan bersamaan tanpa saling ganggu."
-                }),
-        );
+        }));
 
-    let composer = render_composer_strip(
-        app,
-        false,
-        "",
-        app.state.selected_model_label(),
-        app.state.permission_label().to_string(),
-        false,
-        theme.main_composer_bg,
-        theme,
-        cx,
-    );
-
-    let main_panel = surface_panel(theme.main_panel_bg, theme.border)
-        .flex_1()
-        .h_full()
-        .child(header)
+    card(theme)
+        .child(header(theme, "Thread baru", Some(app.state.selected_model_label()), vec![]))
         .child(body)
-        .child(composer);
-
-    div()
-        .flex()
-        .flex_row()
-        .size_full()
-        .gap(px(PANEL_GAP))
-        .font_family(FONT_FAMILY)
-        .child(main_panel)
-}
-
-fn render_split_panel(
-    app: &EggspireApp,
-    split_id: &str,
-    theme: &EggspireTheme,
-    cx: &mut Context<EggspireApp>,
-) -> Div {
-    let detail = app
-        .state
-        .store
-        .thread_detail(split_id)
-        .unwrap_or_default();
-    let model_name_owned = app.state.model_label(
-        &detail.shell.model_selection.provider,
-        &detail.shell.model_selection.model,
-    );
-    let model_name = model_name_owned.as_str();
-
-    let header = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .px(px(18.0))
-        .py(px(14.0))
-        .child(single_line_thread_header(&detail.shell.title, model_name, theme))
-        .child(ghost_button(
-            "btn-close-split",
-            "×",
-            theme,
-            |this, _, _, cx| {
-                this.state.close_split();
-                cx.notify();
-            },
-            cx,
-        ));
-
-    let body = render_message_stream(&detail, split_id, true, &app.split_scroll, theme, cx);
-    let composer = render_composer_strip(
-        app,
-        true,
-        split_id,
-        model_name_owned.clone(),
-        t3_proto::runtime_mode_label(&detail.shell.runtime_mode).to_string(),
-        detail.is_running(),
-        theme.child_composer_bg,
-        theme,
-        cx,
-    );
-
-    surface_panel(theme.child_panel_bg, theme.border)
-        .w(px(SPLIT_PANEL_WIDTH))
-        .h_full()
-        .child(header)
-        .child(body)
-        .child(composer)
-}
-
-fn render_inspector_panel(
-    app: &EggspireApp,
-    detail: &ThreadDetailState,
-    theme: &EggspireTheme,
-    cx: &mut Context<EggspireApp>,
-) -> Div {
-    let mut panel = surface_panel(theme.child_panel_bg, theme.border)
-        .w(px(340.0))
-        .h_full()
-        .px(px(18.0))
-        .py(px(16.0))
-        .gap(px(18.0));
-
-    // Where the agent works
-    if let Some(branch) = detail.shell.branch.clone() {
-        panel = panel.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child("Branch"),
-                )
-                .child(div().text_size(px(13.0)).text_color(theme.text).truncate().child(branch))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_tertiary)
-                        .truncate()
-                        .child(detail.shell.worktree_path.clone().unwrap_or_default()),
-                ),
-        );
-    }
-
-    // Changed files
-    let mut files_col = div().flex().flex_col().gap(px(4.0)).child(
-        div()
-            .text_size(px(12.0))
-            .font_weight(gpui_kit::FontWeight::MEDIUM)
-            .text_color(theme.text_muted)
-            .child("File berubah"),
-    );
-    if detail.changed_files.is_empty() {
-        files_col = files_col.child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.text_tertiary)
-                .child("Belum ada perubahan file"),
-        );
-    } else {
-        for f in &detail.changed_files {
-            let path = f.path.clone();
-            files_col = files_col.child(
-                div()
-                    .id(SharedString::from(format!("insp-file-{}", f.path)))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .py(px(5.0))
-                    .px(px(6.0))
-                    .rounded(px(BUTTON_RADIUS))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.active_bg))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.selected_diff_file = Some(path.clone());
-                        this.state.active_screen = ActiveScreen::Diff;
-                        cx.notify();
-                    }))
-                    .child(div().text_size(px(13.0)).text_color(theme.text).child(f.path.clone()))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(6.0))
-                            .text_size(px(12.0))
-                            .child(div().text_color(theme.diff_add_fg).child(format!("+{}", f.additions)))
-                            .child(div().text_color(theme.diff_del_fg).child(format!("-{}", f.deletions))),
-                    )
-                    .test_support(),
-            );
-        }
-    }
-    panel = panel.child(files_col);
-
-    // Checkpoints
-    let mut cp_col = div().flex().flex_col().gap(px(4.0)).child(
-        div()
-            .text_size(px(12.0))
-            .font_weight(gpui_kit::FontWeight::MEDIUM)
-            .text_color(theme.text_muted)
-            .child("Checkpoint"),
-    );
-    for cp in &detail.checkpoints {
-        cp_col = cp_col.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .py(px(4.0))
-                .child(div().text_size(px(13.0)).text_color(theme.text_secondary).child(cp.label.clone()))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(cp.relative_time.clone()),
-                ),
-        );
-    }
-    panel = panel.child(cp_col);
-
-    // Subagents (Milestone 2)
-    if !detail.subagents.is_empty() {
-        let mut sub_col = div().flex().flex_col().gap(px(4.0)).child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .child("Subagent"),
-        );
-        for sub in &detail.subagents {
-            sub_col = sub_col.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .py(px(4.0))
-                    .child(div().text_size(px(13.0)).text_color(theme.text).child(sub.title.clone()))
-                    .child(div().text_size(px(12.0)).text_color(theme.text_tertiary).child(sub.status.clone())),
-            );
-        }
-        panel = panel.child(sub_col);
-    }
-
-    // Embedded Terminal drawer (Milestone 2 — backed by alacritty_terminal)
-    if app.state.terminal_drawer_open {
-        let lines = app.state.terminal_buffer.lines();
-        let mut term_col = div()
-            .id("terminal-drawer")
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .mt_auto()
-            .p(px(12.0))
-            .rounded(px(BUTTON_RADIUS))
-            .bg(theme.child_composer_bg)
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .text_color(theme.text_muted)
-                    .child("Terminal"),
-            );
-        let mut lines: Vec<String> = lines.into_iter().map(|l| l.trim_end().to_string()).collect();
-        while lines.last().is_some_and(|l| l.is_empty()) {
-            lines.pop();
-        }
-        let start = lines.len().saturating_sub(10);
-        for line in lines.into_iter().skip(start) {
-            term_col = term_col.child(
-                div()
-                    .text_size(px(12.0))
-                    .font_family("monospace")
-                    .text_color(theme.text_secondary)
-                    .child(if line.is_empty() { " ".to_string() } else { line }),
-            );
-        }
-        term_col = term_col.child(Input::new(&app.terminal_input).id("input-terminal"));
-        panel = panel.child(term_col.test_support());
-    }
-
-    panel
+        .child(composer(app, false, "", false, theme, cx))
 }

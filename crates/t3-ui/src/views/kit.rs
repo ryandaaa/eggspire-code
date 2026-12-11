@@ -374,3 +374,100 @@ pub fn sidebar(app: &EggspireApp, theme: &EggspireTheme, cx: &mut Context<Eggspi
                 .test_support(),
         )
 }
+
+/// Running text with one bold span, wrapping as one paragraph.
+pub fn rich(before: &str, bold: &str, after: &str) -> gpui_kit::StyledText {
+    let text = format!("{before}{bold}{after}");
+    let range = before.len()..before.len() + bold.len();
+    gpui_kit::StyledText::new(text).with_highlights(vec![(
+        range,
+        gpui_kit::HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        },
+    )])
+}
+
+/// The user's message, right-aligned in a soft bubble.
+pub fn bubble(theme: &EggspireTheme, text: impl Into<SharedString>, bg: gpui_kit::Hsla, max: f32) -> Div {
+    div().flex().justify_end().child(
+        div()
+            .max_w(px(max))
+            .bg(bg)
+            .rounded(px(12.0))
+            .px(px(16.0))
+            .py(px(12.0))
+            .text_size(px(15.0))
+            .line_height(px(22.5))
+            .text_color(theme.text)
+            .child(text.into()),
+    )
+}
+
+/// A side panel: title bar (no rule) on the softer surface.
+pub fn side_panel(theme: &EggspireTheme, width: f32, title: impl Into<SharedString>) -> Div {
+    div()
+        .w(px(width))
+        .h_full()
+        .flex_shrink_0()
+        .bg(theme.child_panel_bg)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(px(PANEL_RADIUS))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(
+            div()
+                .h(px(72.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .px(px(24.0))
+                .child(
+                    line(title)
+                        .line_height(px(28.0))
+                        .text_size(px(20.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate(),
+                ),
+        )
+}
+
+pub fn panel_body(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .min_h(px(0.0))
+        .overflow_y_scroll()
+        .px(px(24.0))
+        .pb(px(24.0))
+        .flex()
+        .flex_col()
+        .gap(px(28.0))
+}
+
+/// Label on the left, value on the right.
+pub fn kv(theme: &EggspireTheme, left: impl Into<SharedString>, right: Div, dim: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .text_size(px(14.0))
+        .text_color(if dim { theme.text_secondary } else { theme.text })
+        .child(line(left).truncate().min_w(px(0.0)))
+        .child(right.flex_shrink_0())
+}
+
+/// "+14 −2" in green and red; a zero count is left out.
+pub fn add_del(theme: &EggspireTheme, add: usize, del: usize) -> Div {
+    let mut d = div().flex().gap(px(4.0));
+    if add > 0 || del == 0 {
+        d = d.child(line(format!("+{add}")).text_color(theme.diff_add_fg));
+    }
+    if del > 0 {
+        d = d.child(line(format!("\u{2212}{del}")).text_color(theme.diff_del_fg));
+    }
+    d
+}

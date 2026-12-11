@@ -56,8 +56,9 @@ async fn ui_e2e_full_five_screens_and_interactions(cx: &mut TestAppContext) {
         window.click("btn-allow-main", app);
         assert!(window.try_find("btn-allow-main").is_none());
 
-        // Toggle embedded Terminal drawer (Milestone 2)
-        window.click("btn-toggle-terminal", app);
+        // Embedded Terminal drawer (Milestone 2), opened with T
+        view.update(app, |this, _| this.state.toggle_terminal());
+        window.render_frame(app);
         assert!(view.read(app).state.terminal_drawer_open);
         assert!(window.try_find("terminal-drawer").is_some());
 
@@ -236,7 +237,7 @@ async fn ui_e2e_live_composer_approval_and_new_task(cx: &mut TestAppContext) {
 
     // New task: the form opens, the first message launches the thread on a branch.
     vcx.update(|window, app| {
-        window.click("btn-back-main", app);
+        window.click("nav-main", app);
         window.render_frame(app);
         window.click("btn-new-thread", app);
         window.render_frame(app);

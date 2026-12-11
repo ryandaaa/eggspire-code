@@ -38,6 +38,7 @@ fn main() {
     } else {
         // Nothing saved yet: show the demo workspace until the user pairs in Settings.
         state.seed_realistic_workspace();
+        open_demo_screen(&mut state);
         state.connection_label =
             "Pratinjau lokal · tempel Pairing URL di Pengaturan untuk terhubung".to_string();
     }
@@ -85,4 +86,36 @@ fn window_size() -> gpui_kit::Size<gpui_kit::Pixels> {
             Some(size(px(w.trim().parse().ok()?), px(h.trim().parse().ok()?)))
         })
         .unwrap_or_else(|| size(px(1280.0), px(820.0)))
+}
+
+/// For screenshots of the demo workspace: `EGGSPIRE_DEMO_SCREEN=thread|split|diff|providers|settings`
+/// and `EGGSPIRE_DEMO_THEME=dark`. Only used before pairing, never with a server.
+fn open_demo_screen(state: &mut AppState) {
+    use t3_ui::{ActiveScreen, ThemeMode};
+    if std::env::var("EGGSPIRE_DEMO_THEME").is_ok_and(|v| v == "dark") {
+        state.theme_mode = ThemeMode::Dark;
+    }
+    let Ok(screen) = std::env::var("EGGSPIRE_DEMO_SCREEN") else { return };
+    let first = |s: &AppState| s.grouped_threads().0.first().map(|t| t.id.clone());
+    match screen.as_str() {
+        "thread" | "split" | "diff" => {
+            if let Some(id) = first(state) {
+                state.open_thread(&id);
+            }
+            if screen == "split" {
+                if let Some(id) = state.grouped_threads().2.first().map(|t| t.id.clone()) {
+                    state.open_split(&id);
+                }
+            }
+            if screen == "diff" {
+                if let Some(id) = state.grouped_threads().1.first().map(|t| t.id.clone()) {
+                    state.open_thread(&id);
+                }
+                state.open_diff();
+            }
+        }
+        "providers" => state.active_screen = ActiveScreen::Providers,
+        "settings" => state.active_screen = ActiveScreen::Settings,
+        _ => {}
+    }
 }
