@@ -388,6 +388,42 @@ pub fn rich(before: &str, bold: &str, after: &str) -> gpui_kit::StyledText {
     )])
 }
 
+/// Agent text with `code` and **bold** shown in semibold, markers removed.
+pub fn md_inline(src: &str) -> gpui_kit::StyledText {
+    let mut text = String::with_capacity(src.len());
+    let mut ranges = Vec::new();
+    let mut rest = src;
+    while !rest.is_empty() {
+        let (open, close) = if rest.starts_with("**") {
+            ("**", "**")
+        } else if rest.starts_with('`') {
+            ("`", "`")
+        } else {
+            let ch = rest.chars().next().unwrap();
+            text.push(ch);
+            rest = &rest[ch.len_utf8()..];
+            continue;
+        };
+        let after = &rest[open.len()..];
+        match after.find(close) {
+            Some(end) if end > 0 && !after[..end].contains('\n') => {
+                let start = text.len();
+                text.push_str(&after[..end]);
+                ranges.push((start..text.len(), gpui_kit::HighlightStyle {
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                }));
+                rest = &after[end + close.len()..];
+            }
+            _ => {
+                text.push_str(open);
+                rest = after;
+            }
+        }
+    }
+    gpui_kit::StyledText::new(text).with_highlights(ranges)
+}
+
 /// The user's message, right-aligned in a soft bubble.
 pub fn bubble(theme: &EggspireTheme, text: impl Into<SharedString>, bg: gpui_kit::Hsla, max: f32) -> Div {
     div().flex().justify_end().child(

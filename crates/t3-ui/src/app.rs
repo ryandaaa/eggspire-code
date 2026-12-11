@@ -44,6 +44,7 @@ pub struct EggspireApp {
     last_message_counts: (usize, usize),
     last_notice: (Option<String>, std::time::Instant),
     _subscriptions: Vec<Subscription>,
+    main_hint_short: bool,
 }
 
 impl EggspireApp {
@@ -118,6 +119,7 @@ impl EggspireApp {
             state,
             focus_handle: cx.focus_handle(),
             main_input,
+            main_hint_short: false,
             split_input,
             search_input,
             terminal_input,
@@ -391,9 +393,21 @@ impl Focusable for EggspireApp {
 }
 
 impl Render for EggspireApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = EggspireTheme::for_mode(self.state.theme_mode);
         self.follow_new_messages();
+
+        // With a split open the left composer is narrow, so its hint is short.
+        let short = self.state.split_thread_id.is_some();
+        if short != self.main_hint_short {
+            self.main_hint_short = short;
+            let hint = if short {
+                "Lanjutkan perintah"
+            } else {
+                "Lanjutkan perintah. @ untuk file, / untuk command"
+            };
+            self.main_input.update(cx, |s, cx| s.set_placeholder(hint, window, cx));
+        }
 
         let body = match self.state.active_screen {
             ActiveScreen::Main => render_main_screen(self, &theme, cx),

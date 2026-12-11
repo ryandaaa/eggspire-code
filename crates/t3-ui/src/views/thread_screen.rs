@@ -173,7 +173,7 @@ fn stream(
             MessageRole::Assistant => div()
                 .text_size(px(16.0))
                 .line_height(px(26.4))
-                .child(msg.text.clone()),
+                .child(crate::views::kit::md_inline(&msg.text)),
             MessageRole::Tool | MessageRole::System => div()
                 .text_size(px(15.0))
                 .line_height(px(24.75))
@@ -247,7 +247,7 @@ fn composer(
         .store
         .thread_detail(thread_id)
         .is_some_and(|d| d.pending_approval.is_some());
-    if is_running && !waiting {
+    if is_running && !waiting && !is_split {
         // Stopping an agent has no other control, so it shows while one runs.
         let tid = thread_id.to_string();
         right = right.child(
@@ -355,24 +355,11 @@ fn inspector(
             cps = cps.child(kv(
                 theme,
                 label,
-                line(cp.relative_time.clone()).text_color(theme.text_tertiary),
+                line(crate::state::relative_time(&cp.relative_time)).text_color(theme.text_tertiary),
                 i > 0,
             ));
         }
         body = body.child(cps);
-    }
-
-    if !detail.subagents.is_empty() {
-        let mut subs = div().flex().flex_col().gap(px(10.0)).child(block_title(theme, "Subagent"));
-        for s in &detail.subagents {
-            subs = subs.child(kv(
-                theme,
-                s.title.clone(),
-                line(s.status.clone()).text_color(theme.text_tertiary),
-                false,
-            ));
-        }
-        body = body.child(subs);
     }
 
     // Terminal drawer, opened with T.

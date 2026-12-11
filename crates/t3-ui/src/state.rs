@@ -205,7 +205,7 @@ fn parse_rfc3339_utc(iso: &str) -> Option<i64> {
     Some(secs)
 }
 
-/// "baru saja", "5 mnt lalu", "3 jam lalu", "2 hari lalu"; other text passes through.
+/// "sekarang", "5 menit lalu", "3 jam lalu", "2 hari lalu"; other text passes through.
 pub fn relative_time(iso: &str) -> String {
     let Some(then) = parse_rfc3339_utc(iso) else {
         return iso.to_string();
@@ -216,8 +216,8 @@ pub fn relative_time(iso: &str) -> String {
         .unwrap_or(then);
     let diff = (now - then).max(0);
     match diff {
-        0..=59 => "baru saja".to_string(),
-        60..=3599 => format!("{} mnt lalu", diff / 60),
+        0..=59 => "sekarang".to_string(),
+        60..=3599 => format!("{} menit lalu", diff / 60),
         3600..=86_399 => format!("{} jam lalu", diff / 3600),
         _ => format!("{} hari lalu", diff / 86_400),
     }
@@ -1223,14 +1223,14 @@ diff --git a/src/routes/ws.rs b/src/routes/ws.rs
                     scope_id: "workspace".to_string(),
                     turn_count: 1,
                     label: "Turn 1 · Audit token parser".to_string(),
-                    relative_time: "14:04".to_string(),
+                    relative_time: "6 menit lalu".to_string(),
                 },
                 CheckpointEntry {
                     checkpoint_id: "cp-2".to_string(),
                     scope_id: "workspace".to_string(),
                     turn_count: 2,
                     label: "Turn 2 · Update session.rs & ws.rs".to_string(),
-                    relative_time: "14:05".to_string(),
+                    relative_time: "sekarang".to_string(),
                 },
             ],
             diffs,
@@ -1288,7 +1288,7 @@ diff --git a/src/ui/shortcuts.rs b/src/ui/shortcuts.rs
                 scope_id: "workspace".to_string(),
                 turn_count: 1,
                 label: "Turn 1 · Update keymap".to_string(),
-                relative_time: "13:56".to_string(),
+                relative_time: "sekarang".to_string(),
             }],
             diffs: review_diffs,
             diff_summary: Some("Menyamakan shortcut pencarian ke Ctrl K dan tambah shortcut N.".to_string()),
