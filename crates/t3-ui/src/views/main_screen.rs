@@ -261,11 +261,11 @@ pub fn render_main_screen(
         .w(px(360.0))
         .h_full()
         .child(
+            // Title on top, connection state on its own line so a long label never overlaps.
             div()
                 .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
+                .flex_col()
+                .gap(px(4.0))
                 .px(px(18.0))
                 .py(px(16.0))
                 .child(
