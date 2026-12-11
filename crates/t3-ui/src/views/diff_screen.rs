@@ -25,7 +25,10 @@ pub fn render_diff_screen(
         .store
         .thread_detail(&active_id)
         .unwrap_or_default();
-    let model_name_owned = detail.shell.model_display_name();
+    let model_name_owned = app.state.model_label(
+        &detail.shell.model_selection.provider,
+        &detail.shell.model_selection.model,
+    );
     let model_name = model_name_owned.as_str();
 
     let selected_file = app
@@ -68,13 +71,26 @@ pub fn render_diff_screen(
         );
 
     let mut diff_body = div()
+        .id("diff-body")
         .flex()
         .flex_col()
         .flex_1()
         .gap(px(2.0))
         .px(px(20.0))
         .py(px(12.0))
-        .overflow_hidden();
+        .overflow_y_scroll();
+    if detail.diffs.is_empty() {
+        diff_body = diff_body.child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.text_muted)
+                .child(if detail.is_running() {
+                    "Agen masih bekerja. Diff muncul setelah turn selesai."
+                } else {
+                    "Belum ada perubahan di turn terakhir."
+                }),
+        );
+    }
 
     let active_diff = selected_file
         .as_deref()
@@ -235,7 +251,17 @@ pub fn render_diff_screen(
                     detail
                         .diff_summary
                         .clone()
-                        .unwrap_or_else(|| "Perubahan siap direview atau dibatalkan.".to_string()),
+                        .unwrap_or_else(|| {
+                            let (add, del) = detail
+                                .changed_files
+                                .iter()
+                                .fold((0, 0), |(a, d), f| (a + f.additions, d + f.deletions));
+                            format!(
+                                "{} file, +{add} -{del}. Batalkan turn mengembalikan file ke checkpoint sebelumnya; Terima meng-commit worktree {}.",
+                                detail.changed_files.len(),
+                                detail.shell.branch.clone().unwrap_or_default()
+                            )
+                        }),
                 ),
         );
 

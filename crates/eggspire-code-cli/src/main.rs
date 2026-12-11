@@ -2,7 +2,12 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use t3_client::{ClientStateStore, CredentialStore, T3RpcClient};
-use t3_proto::ModelSelection;
+use t3_proto::{ModelSelection, ThreadDetailState, commands};
+
+async fn load_detail(client: &T3RpcClient, thread_id: &str) -> Result<ThreadDetailState> {
+    let projection = client.get_thread_projection(thread_id).await?;
+    Ok(ThreadDetailState::from_projection(&projection, None))
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "eggspire-code-cli", about = "CLI client for Eggspire Code / T3 Code server")]
@@ -27,54 +32,89 @@ enum Commands {
     Providers,
     /// List projects and threads from orchestration shell snapshot
     List,
-    /// Create a new thread in a project
-    CreateThread {
+    /// Pair with a server using the pairing URL or token that `t3 serve` prints, and save it
+    Pair {
+        /// Pairing URL (`http://host:3773/pair#token=...`) or a bare pairing token
+        pairing: String,
+        /// Server URL, needed only with a bare token
+        #[arg(long)]
+        server: Option<String>,
+    },
+    /// Register a folder on the server's machine as a project
+    CreateProject {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        path: String,
+    },
+    /// Turn a built-in provider on or off (e.g. kiro)
+    EnableProvider {
+        #[arg(long)]
+        instance_id: String,
+        #[arg(long)]
+        driver: Option<String>,
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        enabled: bool,
+    },
+    /// Start an agent in a new git worktree with a first message
+    Launch {
         #[arg(long)]
         project_id: String,
         #[arg(long)]
         title: String,
+        #[arg(long)]
+        text: String,
+        /// Provider instance id from `providers` (claudeAgent, codex, kiro, ...)
         #[arg(long, default_value = "claudeAgent")]
         provider: String,
-        #[arg(long, default_value = "claude-sonnet-4-5")]
+        #[arg(long, default_value = "default")]
         model: String,
         #[arg(long, default_value = "approval-required")]
         runtime_mode: String,
+        /// New branch for the worktree; omit to run in the project folder itself
         #[arg(long)]
         branch: Option<String>,
-        #[arg(long)]
-        worktree_path: Option<String>,
+        #[arg(long, default_value = "main")]
+        base_ref: String,
     },
-    /// Send a user prompt message to an existing thread
+    /// Show a thread: messages, pending approval, checkpoints and changed files
+    Show {
+        #[arg(long)]
+        thread_id: String,
+    },
+    /// Send a message to a thread (queues after a running turn)
     Send {
         #[arg(long)]
         thread_id: String,
         #[arg(long)]
         text: String,
-        #[arg(long, default_value = "immediate")]
-        dispatch_mode: String,
     },
-    /// Respond to a pending approval request (accept, acceptForSession, decline)
+    /// Answer the thread's pending approval (accept, acceptForSession, decline, cancel)
     Approve {
         #[arg(long)]
         thread_id: String,
+        /// Defaults to the pending request
         #[arg(long)]
-        request_id: String,
+        request_id: Option<String>,
         #[arg(long, default_value = "accept")]
         decision: String,
     },
-    /// Fetch full thread diff
+    /// Print the thread's full diff up to its latest checkpoint
     Diff {
         #[arg(long)]
         thread_id: String,
     },
-    /// Rollback a thread to a specific checkpoint
+    /// Undo the thread's latest turn and restore its files
     Revert {
         #[arg(long)]
         thread_id: String,
+    },
+    /// Commit the thread's worktree (accept its changes)
+    Commit {
         #[arg(long)]
-        scope_id: String,
+        thread_id: String,
         #[arg(long)]
-        checkpoint_id: String,
+        message: String,
     },
     /// Fetch usage summary across providers
     Usage,
@@ -113,7 +153,7 @@ fn resolve_connection(cli: &Cli) -> Result<(String, String)> {
         }
     }
     Err(anyhow!(
-        "Missing server URL or bearer token. Pass --url and --token or set EGGSPIRE_SERVER_URL / EGGSPIRE_TOKEN."
+        "Not paired yet. Run `eggspire-code-cli pair <pairing URL>` or pass --url and --token."
     ))
 }
 
@@ -124,6 +164,14 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+    if let Commands::Pair { pairing, server } = &cli.command {
+        let label = format!("eggspire-code-cli on {}", std::env::consts::OS);
+        let conn = t3_client::pair_with_server(server.as_deref().unwrap_or(""), pairing, &label).await?;
+        let (id, url) = (conn.id.clone(), conn.server_url.clone());
+        CredentialStore::default_location().save_connection(conn)?;
+        println!("{}", serde_json::to_string_pretty(&json!({ "paired": url, "environmentId": id }))?);
+        return Ok(());
+    }
     let (url, token) = resolve_connection(&cli)?;
     let client = T3RpcClient::connect(&url, &token)
         .await
@@ -156,68 +204,77 @@ async fn main() -> Result<()> {
             let snapshot = store.shell_snapshot();
             println!("{}", serde_json::to_string_pretty(&snapshot)?);
         }
-        Commands::CreateThread {
-            project_id,
-            title,
-            provider,
-            model,
-            runtime_mode,
-            branch,
-            worktree_path,
-        } => {
-            let selection = ModelSelection {
-                provider,
-                model,
-                provider_instance_id: None,
+        Commands::Pair { .. } => unreachable!(),
+        Commands::CreateProject { title, path } => {
+            let project_id = client.create_project(&title, &path).await?;
+            println!("{}", serde_json::to_string_pretty(&json!({ "projectId": project_id }))?);
+        }
+        Commands::EnableProvider { instance_id, driver, enabled } => {
+            let driver = driver.unwrap_or_else(|| instance_id.clone());
+            client.set_provider_enabled(&instance_id, &driver, enabled).await?;
+            println!("{}", serde_json::to_string_pretty(&json!({ "instanceId": instance_id, "enabled": enabled }))?);
+        }
+        Commands::Launch { project_id, title, text, provider, model, runtime_mode, branch, base_ref } => {
+            let strategy = match branch.as_deref() {
+                Some(b) => commands::worktree_strategy(&base_ref, b),
+                None => commands::root_strategy(),
             };
             let thread_id = client
-                .create_thread_with_worktree(
+                .launch_thread(commands::launch_thread(
                     &project_id,
                     &title,
-                    &selection,
+                    &ModelSelection::new(provider, model),
                     &runtime_mode,
-                    branch.as_deref(),
-                    worktree_path.as_deref(),
-                )
+                    "default",
+                    strategy,
+                    &text,
+                ))
                 .await?;
             println!("{}", serde_json::to_string_pretty(&json!({ "threadId": thread_id }))?);
         }
-        Commands::Send {
-            thread_id,
-            text,
-            dispatch_mode,
-        } => {
-            let msg_id = t3_proto::commands::new_id();
-            let cmd = t3_proto::commands::message_dispatch(
-                &thread_id,
-                &msg_id,
-                &text,
-                Vec::new(),
-                &dispatch_mode,
-            );
-            let res = client.dispatch_command(cmd).await?;
-            println!("{}", serde_json::to_string_pretty(&res)?);
+        Commands::Show { thread_id } => {
+            let detail = load_detail(&client, &thread_id).await?;
+            println!("{}", serde_json::to_string_pretty(&detail)?);
         }
-        Commands::Approve {
-            thread_id,
-            request_id,
-            decision,
-        } => {
-            let cmd = t3_proto::commands::runtime_request_respond(&thread_id, &request_id, &decision);
-            let res = client.dispatch_command(cmd).await?;
-            println!("{}", serde_json::to_string_pretty(&res)?);
+        Commands::Send { thread_id, text } => {
+            let detail = load_detail(&client, &thread_id).await?;
+            let cmd = commands::message_dispatch(&thread_id, &text, detail.active_run_id.as_deref());
+            println!("{}", serde_json::to_string_pretty(&client.dispatch_command(cmd).await?)?);
+        }
+        Commands::Approve { thread_id, request_id, decision } => {
+            let request_id = match request_id {
+                Some(r) => r,
+                None => load_detail(&client, &thread_id)
+                    .await?
+                    .pending_approval
+                    .map(|a| a.request_id)
+                    .ok_or_else(|| anyhow!("thread has no pending approval"))?,
+            };
+            let cmd = commands::runtime_request_respond(&thread_id, &request_id, &decision);
+            println!("{}", serde_json::to_string_pretty(&client.dispatch_command(cmd).await?)?);
         }
         Commands::Diff { thread_id } => {
-            let res = client.get_full_thread_diff(&thread_id, 0).await?;
-            println!("{}", serde_json::to_string_pretty(&res)?);
+            let detail = load_detail(&client, &thread_id).await?;
+            let diff = client
+                .full_thread_diff_text(&thread_id, detail.latest_turn_count as u64)
+                .await?;
+            println!("{diff}");
         }
-        Commands::Revert {
-            thread_id,
-            scope_id,
-            checkpoint_id,
-        } => {
-            let cmd = t3_proto::commands::checkpoint_rollback(&thread_id, &scope_id, &checkpoint_id);
-            let res = client.dispatch_command(cmd).await?;
+        Commands::Revert { thread_id } => {
+            let detail = load_detail(&client, &thread_id).await?;
+            let target = detail
+                .revert_target()
+                .ok_or_else(|| anyhow!("nothing to revert on this thread"))?;
+            let cmd = commands::checkpoint_rollback(&thread_id, &target.scope_id, &target.checkpoint_id);
+            println!("{}", serde_json::to_string_pretty(&client.dispatch_command(cmd).await?)?);
+        }
+        Commands::Commit { thread_id, message } => {
+            let detail = load_detail(&client, &thread_id).await?;
+            let cwd = detail
+                .shell
+                .worktree_path
+                .ok_or_else(|| anyhow!("thread has no worktree"))?;
+            let res = client.commit_worktree(&thread_id, &cwd, &message).await?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
         Commands::Usage => {

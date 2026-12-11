@@ -4,8 +4,9 @@ use crate::theme::{BUTTON_RADIUS, EggspireTheme, FONT_FAMILY, PANEL_GAP, SPLIT_P
 use crate::views::{
     ghost_button, primary_button, secondary_button, single_line_thread_header, surface_panel,
 };
+use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::{
-    Context, Div, InteractiveElement, ParentElement, SharedString,
+    Context, Div, InteractiveElement, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt, div, px,
 };
 use t3_proto::{MessageRole, ThreadDetailState};
@@ -15,18 +16,21 @@ pub fn render_thread_screen(
     theme: &EggspireTheme,
     cx: &mut Context<EggspireApp>,
 ) -> Div {
-    let active_id = app
-        .state
-        .active_thread_id
-        .clone()
-        .unwrap_or_else(|| "t-auth".to_string());
-    let detail = app
-        .state
-        .store
-        .thread_detail(&active_id)
-        .unwrap_or_default();
+    let active_id = match app.state.active_thread_id.clone() {
+        Some(id) if !app.state.drafting_new_task => id,
+        _ => return render_new_task(app, theme, cx),
+    };
+    let detail = app.state.store.thread_detail(&active_id).unwrap_or_else(|| {
+        let mut d = ThreadDetailState::default();
+        d.shell.id = active_id.clone();
+        d.shell.title = "Memuat thread…".to_string();
+        d
+    });
 
-    let model_name_owned = detail.shell.model_display_name();
+    let model_name_owned = app.state.model_label(
+        &detail.shell.model_selection.provider,
+        &detail.shell.model_selection.model,
+    );
     let model_name = model_name_owned.as_str();
 
     // Main thread header: single-line `Judul / Nama model` + action controls
@@ -74,7 +78,7 @@ pub fn render_thread_screen(
                     },
                     theme,
                     |this, _, _, cx| {
-                        this.state.terminal_drawer_open = !this.state.terminal_drawer_open;
+                        this.state.toggle_terminal();
                         cx.notify();
                     },
                     cx,
@@ -112,15 +116,17 @@ pub fn render_thread_screen(
                 )),
         );
 
-    let messages_area = render_message_stream(&detail, &active_id, false, theme, cx);
+    let messages_area =
+        render_message_stream(&detail, &active_id, false, &app.main_scroll, theme, cx);
 
     // Edge-to-edge composer strip at bottom of main panel (distinct tint from canvas)
     let main_composer = render_composer_strip(
+        app,
         false,
-        &app.state.main_composer,
-        &app.state.selected_model_name,
-        &app.state.permission_mode,
-        detail.shell.status.as_deref() == Some("running"),
+        &active_id,
+        app.state.selected_model_label(),
+        app.state.permission_label().to_string(),
+        detail.is_running(),
         theme.main_composer_bg,
         theme,
         cx,
@@ -154,17 +160,29 @@ fn render_message_stream(
     detail: &ThreadDetailState,
     thread_id: &str,
     is_split: bool,
+    scroll: &ScrollHandle,
     theme: &EggspireTheme,
     cx: &mut Context<EggspireApp>,
-) -> Div {
+) -> gpui_kit::Stateful<Div> {
     let mut col = div()
+        .id(SharedString::from(if is_split { "messages-split" } else { "messages-main" }))
         .flex()
         .flex_col()
         .flex_1()
         .gap(px(14.0))
         .px(px(20.0))
         .py(px(12.0))
-        .overflow_hidden();
+        .overflow_y_scroll()
+        .track_scroll(scroll);
+
+    if !detail.loaded && detail.messages.is_empty() {
+        col = col.child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.text_muted)
+                .child("Memuat percakapan dari server…"),
+        );
+    }
 
     for msg in &detail.messages {
         let role_label = match msg.role {
@@ -246,14 +264,15 @@ fn render_message_stream(
                             },
                         ),
                 )
-                .child(
-                    div()
+                .child({
+                    let mut row = div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(8.0))
-                        .pt(px(4.0))
-                        .child(secondary_button(
+                        .pt(px(4.0));
+                    if approval.offers("decline") {
+                        row = row.child(secondary_button(
                             SharedString::from(format!("btn-decline-{prefix}")),
                             "Tolak",
                             Some("N"),
@@ -263,8 +282,10 @@ fn render_message_stream(
                                 cx.notify();
                             },
                             cx,
-                        ))
-                        .child(secondary_button(
+                        ));
+                    }
+                    if approval.offers("acceptForSession") {
+                        row = row.child(secondary_button(
                             SharedString::from(format!("btn-always-{prefix}")),
                             "Selalu",
                             Some("A"),
@@ -274,8 +295,9 @@ fn render_message_stream(
                                 cx.notify();
                             },
                             cx,
-                        ))
-                        .child(primary_button(
+                        ));
+                    }
+                    row.child(primary_button(
                             SharedString::from(format!("btn-allow-{prefix}")),
                             "Izinkan",
                             Some("Y"),
@@ -285,8 +307,27 @@ fn render_message_stream(
                                 cx.notify();
                             },
                             cx,
-                        )),
-                ),
+                        ))
+                }),
+        );
+    }
+
+    if let Some(err) = detail.shell.last_error.clone().filter(|e| !e.is_empty()) {
+        col = col.child(
+            div()
+                .p(px(12.0))
+                .rounded(px(BUTTON_RADIUS))
+                .bg(theme.diff_del_bg)
+                .text_size(px(13.0))
+                .text_color(theme.text)
+                .child(format!("Agen berhenti dengan error: {err}")),
+        );
+    } else if detail.is_running() && detail.pending_approval.is_none() {
+        col = col.child(
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.text_muted)
+                .child("Agen sedang bekerja…"),
         );
     }
 
@@ -295,70 +336,58 @@ fn render_message_stream(
 
 #[allow(clippy::too_many_arguments)]
 fn render_composer_strip(
+    app: &EggspireApp,
     is_split: bool,
-    draft: &str,
-    model_name: &str,
-    permission_mode: &str,
+    thread_id: &str,
+    model_label: String,
+    permission_label: String,
     is_running: bool,
     composer_bg: gpui_kit::Hsla,
     theme: &EggspireTheme,
     cx: &mut Context<EggspireApp>,
 ) -> Div {
     let prefix = if is_split { "split" } else { "main" };
-    let display_text = if draft.is_empty() {
-        "Tulis instruksi… pakai @file atau /perintah".to_string()
-    } else {
-        draft.to_string()
-    };
-    let text_color = if draft.is_empty() {
-        theme.text_muted
-    } else {
-        theme.text
-    };
+    let input = if is_split { &app.split_input } else { &app.main_input };
 
-    let mut controls = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .pt(px(8.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(ghost_button(
-                    SharedString::from(format!("btn-model-{prefix}")),
-                    model_name.to_string(),
-                    theme,
-                    |this, _, _, cx| {
-                        this.state.cycle_model();
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .child(ghost_button(
-                    SharedString::from(format!("btn-perm-{prefix}")),
-                    permission_mode.to_string(),
-                    theme,
-                    |this, _, _, cx| {
-                        this.state.cycle_permission_mode();
-                        cx.notify();
-                    },
-                    cx,
-                )),
-        );
+    let mut left = div().flex().flex_row().items_center().gap(px(8.0));
+    if is_split {
+        left = left
+            .child(div().text_size(px(12.0)).text_color(theme.text_tertiary).child(model_label))
+            .child(div().text_size(px(12.0)).text_color(theme.text_tertiary).child(permission_label));
+    } else {
+        left = left
+            .child(ghost_button(
+                SharedString::from(format!("btn-model-{prefix}")),
+                model_label,
+                theme,
+                |this, _, _, cx| {
+                    this.state.cycle_model();
+                    cx.notify();
+                },
+                cx,
+            ))
+            .child(ghost_button(
+                SharedString::from(format!("btn-perm-{prefix}")),
+                permission_label,
+                theme,
+                |this, _, _, cx| {
+                    this.state.cycle_permission_mode();
+                    cx.notify();
+                },
+                cx,
+            ));
+    }
 
     let mut right_actions = div().flex().flex_row().items_center().gap(px(6.0));
     if is_running {
+        let tid = thread_id.to_string();
         right_actions = right_actions.child(secondary_button(
             SharedString::from(format!("btn-stop-{prefix}")),
             "Hentikan",
             None,
             theme,
-            |this, _, _, cx| {
-                this.state.stop_active_thread();
+            move |this, _, _, cx| {
+                this.state.stop_thread(&tid);
                 cx.notify();
             },
             cx,
@@ -366,16 +395,12 @@ fn render_composer_strip(
     }
     right_actions = right_actions.child(primary_button(
         SharedString::from(format!("btn-send-{prefix}")),
-        "Kirim",
-        Some("Ctrl ↵"),
+        if is_running { "Antrikan" } else { "Kirim" },
+        Some("↵"),
         theme,
-        move |this, _, _, cx| {
-            this.state.send_composer(is_split);
-            cx.notify();
-        },
+        move |this, _, window, cx| this.send(is_split, window, cx),
         cx,
     ));
-    controls = controls.child(right_actions);
 
     div()
         .flex()
@@ -388,12 +413,136 @@ fn render_composer_strip(
         .border_color(theme.border)
         .child(
             div()
-                .min_h(px(36.0))
+                .min_h(px(44.0))
+                .max_h(px(180.0))
                 .text_size(px(14.0))
-                .text_color(text_color)
-                .child(display_text),
+                .child(Textarea::new(input).appearance(false).h(px(64.0))),
         )
-        .child(controls)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .pt(px(8.0))
+                .child(left)
+                .child(right_actions),
+        )
+}
+
+/// The "new task" form: pick a project, model, mode and branch, then write the first
+/// instruction. Sending creates the worktree and starts the agent on the server.
+fn render_new_task(app: &EggspireApp, theme: &EggspireTheme, cx: &mut Context<EggspireApp>) -> Div {
+    let projects = app.state.store.projects();
+    let mut project_row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.0));
+    if projects.is_empty() {
+        project_row = project_row.child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.text_secondary)
+                .child("Belum ada proyek. Tambahkan path repo di Pengaturan."),
+        );
+    }
+    for p in projects {
+        let pid = p.id.clone();
+        let active = app.state.active_project_id.as_deref() == Some(p.id.as_str());
+        let mut chip = div()
+            .id(SharedString::from(format!("new-task-proj-{}", p.id)))
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(BUTTON_RADIUS))
+            .border_1()
+            .border_color(if active { theme.border_strong } else { theme.border })
+            .text_size(px(13.0))
+            .text_color(if active { theme.text } else { theme.text_tertiary })
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.active_project_id = Some(pid.clone());
+                cx.notify();
+            }))
+            .child(p.title.clone());
+        if active {
+            chip = chip.bg(theme.active_bg);
+        }
+        project_row = project_row.child(chip.test_support());
+    }
+
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .px(px(20.0))
+        .py(px(14.0))
+        .child(ghost_button(
+            "btn-back-main",
+            "← Daftar kerja",
+            theme,
+            |this, _, _, cx| {
+                this.state.drafting_new_task = false;
+                this.state.active_screen = ActiveScreen::Main;
+                cx.notify();
+            },
+            cx,
+        ))
+        .child(single_line_thread_header("Tugas baru", &app.state.selected_model_label(), theme));
+
+    let label = |t: &'static str| {
+        div()
+            .text_size(px(12.0))
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+            .text_color(theme.text_muted)
+            .child(t)
+    };
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .gap(px(14.0))
+        .px(px(20.0))
+        .py(px(12.0))
+        .child(label("Proyek"))
+        .child(project_row)
+        .child(label("Branch worktree"))
+        .child(div().w(px(420.0)).child(Input::new(&app.branch_input).id("input-branch")))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.text_secondary)
+                .child(if app.state.launch_pending {
+                    "Membuat worktree dan memulai agen…"
+                } else {
+                    "Agen bekerja di worktree terpisah, jadi beberapa tugas bisa jalan bersamaan tanpa saling ganggu."
+                }),
+        );
+
+    let composer = render_composer_strip(
+        app,
+        false,
+        "",
+        app.state.selected_model_label(),
+        app.state.permission_label().to_string(),
+        false,
+        theme.main_composer_bg,
+        theme,
+        cx,
+    );
+
+    let main_panel = surface_panel(theme.main_panel_bg, theme.border)
+        .flex_1()
+        .h_full()
+        .child(header)
+        .child(body)
+        .child(composer);
+
+    div()
+        .flex()
+        .flex_row()
+        .size_full()
+        .gap(px(PANEL_GAP))
+        .font_family(FONT_FAMILY)
+        .child(main_panel)
 }
 
 fn render_split_panel(
@@ -407,7 +556,10 @@ fn render_split_panel(
         .store
         .thread_detail(split_id)
         .unwrap_or_default();
-    let model_name_owned = detail.shell.model_display_name();
+    let model_name_owned = app.state.model_label(
+        &detail.shell.model_selection.provider,
+        &detail.shell.model_selection.model,
+    );
     let model_name = model_name_owned.as_str();
 
     let header = div()
@@ -430,13 +582,14 @@ fn render_split_panel(
             cx,
         ));
 
-    let body = render_message_stream(&detail, split_id, true, theme, cx);
+    let body = render_message_stream(&detail, split_id, true, &app.split_scroll, theme, cx);
     let composer = render_composer_strip(
+        app,
         true,
-        &app.state.split_composer,
-        model_name,
-        &detail.shell.runtime_mode,
-        detail.shell.status.as_deref() == Some("running"),
+        split_id,
+        model_name_owned.clone(),
+        t3_proto::runtime_mode_label(&detail.shell.runtime_mode).to_string(),
+        detail.is_running(),
         theme.child_composer_bg,
         theme,
         cx,
@@ -462,6 +615,31 @@ fn render_inspector_panel(
         .px(px(18.0))
         .py(px(16.0))
         .gap(px(18.0));
+
+    // Where the agent works
+    if let Some(branch) = detail.shell.branch.clone() {
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(theme.text_muted)
+                        .child("Branch"),
+                )
+                .child(div().text_size(px(13.0)).text_color(theme.text).truncate().child(branch))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_tertiary)
+                        .truncate()
+                        .child(detail.shell.worktree_path.clone().unwrap_or_default()),
+                ),
+        );
+    }
 
     // Changed files
     let mut files_col = div().flex().flex_col().gap(px(4.0)).child(
@@ -584,14 +762,21 @@ fn render_inspector_panel(
                     .text_color(theme.text_muted)
                     .child("Terminal"),
             );
-        for line in lines.into_iter().take(8) {
+        let mut lines: Vec<String> = lines.into_iter().map(|l| l.trim_end().to_string()).collect();
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        let start = lines.len().saturating_sub(10);
+        for line in lines.into_iter().skip(start) {
             term_col = term_col.child(
                 div()
                     .text_size(px(12.0))
+                    .font_family("monospace")
                     .text_color(theme.text_secondary)
-                    .child(line),
+                    .child(if line.is_empty() { " ".to_string() } else { line }),
             );
         }
+        term_col = term_col.child(Input::new(&app.terminal_input).id("input-terminal"));
         panel = panel.child(term_col.test_support());
     }
 

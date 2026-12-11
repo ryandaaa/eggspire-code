@@ -1,38 +1,47 @@
-//! Strict End-to-End Integration Test against a live `t3code-cleaned` server.
+//! End-to-end test of the Milestone 1 flow against a live `t3code-cleaned` server.
 //!
-//! Spawns a real Node.js `t3code-cleaned/apps/server/dist/bin.mjs serve` process
-//! against an isolated temp home directory and a real git repository, then verifies:
-//! 1. Auth flow: `auth session issue` -> `GET /.well-known/t3/environment` ->
-//!    `POST /api/auth/websocket-ticket/rpc` -> WebSocket Effect RPC v2.
-//! 2. Thin-server diet: only `codex`, `claudeAgent`, `kiro` built-in providers
-//!    (no Cursor, Fx, OpenCode, Antigravity, Pi, Muse).
-//! 3. Zero telemetry: server runs cleanly with no-op `AnalyticsService`.
-//! 4. Real project creation (`projects.mutate` `project.create`) & `projects.searchEntries`.
-//! 5. 3 parallel threads across 3 real git worktrees (`vcs.createWorktree` + `thread.create`),
-//!    verified via `orchestration.subscribeShell` + `orchestration.subscribeThread` +
-//!    `ClientStateStore`.
-//! 6. Diff, search, usage summary, database storage, storage cleanup, ACP registry RPCs.
-//! 7. Embedded terminal RPC (`terminal.open`, `terminal.write`, `terminal.resize`, `terminal.close`)
-//!    + `alacritty_terminal` `TerminalBuffer` ANSI rendering.
-//! 8. Silent reconnect after killing and restarting the server process on the same port,
-//!    confirming SQLite persistence of all 3 threads.
+//! Spawns `t3code-cleaned/apps/server/dist/bin.mjs serve` with an isolated base dir, a real git
+//! repository and a fake `kiro-cli` (tests/fake-kiro) first on PATH, then drives it only through
+//! the Rust client:
+//! 1. Pairing: read the Pairing URL the server prints, exchange it for a bearer token
+//!    (`/oauth/token`), save it in a `CredentialStore`, mint a WebSocket ticket, connect.
+//! 2. Thin server: built-in providers are codex, claudeAgent and kiro only.
+//! 3. Turn Kiro on (`server.updateSettings` provider instance mutation) and wait until ready.
+//! 4. Register the repo as a project, launch 3 agents in 3 git worktrees
+//!    (`orchestration.launchThread`), follow them through `subscribeShell` into the store.
+//! 5. Each agent asks to write a file: approve it (`runtime-request.respond`), wait for the
+//!    checkpoint, read the full diff.
+//! 6. Revert agent 3 (`checkpoint.rollback` with restoreFiles): its file leaves the worktree.
+//!    Accept agents 1 and 2 (`git.runStackedAction` commit): a commit lands on their branches.
+//! 7. A follow-up message on agent 1 (`message.dispatch`) runs a second turn, declined.
+//! 8. Terminal RPC, then a server restart: the client reconnects by itself and the threads
+//!    are still there.
+//!
+//! Needs Node 26 and a built server bundle. Set EGGSPIRE_SERVER_BIN to point elsewhere.
 
-use serde_json::json;
+use serde_json::Value;
+use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
-use t3_client::{ClientStateStore, ConnectionState, CredentialStore, SavedConnection, T3RpcClient, TerminalBuffer};
-use t3_proto::ModelSelection;
+use t3_client::{
+    ClientStateStore, ConnectionState, CredentialStore, T3RpcClient, TerminalBuffer, pair_with_server,
+};
+use t3_proto::{ModelSelection, ThreadDetailState, WorkStatusGroup, commands};
 
 fn find_server_bin() -> PathBuf {
     if let Ok(p) = std::env::var("EGGSPIRE_SERVER_BIN") {
         return PathBuf::from(p);
     }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")
         .join("t3code-cleaned/apps/server/dist/bin.mjs")
+}
+
+fn fake_kiro_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake-kiro")
 }
 
 fn free_port() -> u16 {
@@ -42,11 +51,17 @@ fn free_port() -> u16 {
 
 struct ServerProcess {
     child: Child,
+    pairing_url: Option<String>,
 }
 
 impl ServerProcess {
-    fn spawn(server_bin: &Path, base_dir: &Path, port: u16) -> Self {
-        let child = Command::new("node")
+    fn spawn(server_bin: &Path, base_dir: &Path, cwd: &Path, port: u16) -> Self {
+        let path = format!(
+            "{}:{}",
+            fake_kiro_dir().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut child = Command::new("node")
             .arg(server_bin)
             .arg("serve")
             .arg("--port")
@@ -54,11 +69,30 @@ impl ServerProcess {
             .arg("--base-dir")
             .arg(base_dir)
             .arg("--no-browser")
-            .stdout(Stdio::null())
+            .arg(cwd)
+            .env("PATH", path)
+            .env("FAKE_KIRO_LOG", base_dir.join("fake-kiro.log"))
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .expect("failed to spawn t3code-cleaned server (is Node 26 on PATH?)");
-        Self { child }
+
+        // The server prints `Pairing URL: http://host/pair#token=...` once it listens.
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = std_mpsc::channel();
+        std::thread::spawn(move || {
+            let mut sent = false;
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if !sent {
+                    if let Some(url) = line.trim().strip_prefix("Pairing URL:") {
+                        let _ = tx.send(url.trim().to_string());
+                        sent = true;
+                    }
+                }
+            }
+        });
+        let pairing_url = rx.recv_timeout(Duration::from_secs(60)).ok();
+        Self { child, pairing_url }
     }
 
     fn kill_and_wait(&mut self) {
@@ -73,9 +107,10 @@ impl Drop for ServerProcess {
     }
 }
 
-async fn wait_for_server_ready(http: &reqwest::Client, base_url: &str) {
+async fn wait_for_server_ready(base_url: &str) {
+    let http = reqwest::Client::new();
     let url = format!("{base_url}/.well-known/t3/environment");
-    for _ in 0..80 {
+    for _ in 0..200 {
         if let Ok(resp) = http.get(&url).send().await {
             if resp.status().is_success() {
                 return;
@@ -83,318 +118,293 @@ async fn wait_for_server_ready(http: &reqwest::Client, base_url: &str) {
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
-    panic!("t3code-cleaned server at {base_url} did not become ready in time");
+    panic!("server at {base_url} did not become ready in time");
 }
 
-fn issue_local_token(server_bin: &Path, base_dir: &Path) -> String {
-    let output = Command::new("node")
-        .arg(server_bin)
-        .arg("auth")
-        .arg("session")
-        .arg("issue")
-        .arg("--base-dir")
-        .arg(base_dir)
-        .arg("--label")
-        .arg("eggspire-e2e")
-        .arg("--json")
-        .output()
-        .expect("failed to run auth session issue");
-    assert!(
-        output.status.success(),
-        "auth session issue failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let parsed: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("invalid JSON from auth session issue");
-    parsed["token"]
-        .as_str()
-        .expect("missing token in auth session issue output")
-        .to_string()
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").current_dir(dir).args(args).output().expect("git");
+    assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).to_string()
 }
 
 fn init_temp_git_repo(repo_dir: &Path) {
     std::fs::create_dir_all(repo_dir.join("src")).unwrap();
     std::fs::write(repo_dir.join("README.md"), "# Eggspire Test Repo\n").unwrap();
-    std::fs::write(
-        repo_dir.join("src/main.rs"),
-        "fn main() {\n    println!(\"hello eggspire\");\n}\n",
-    )
-    .unwrap();
-
-    for args in [
-        vec!["init", "-b", "main"],
-        vec!["config", "user.email", "e2e@eggspire.local"],
-        vec!["config", "user.name", "Eggspire E2E"],
-        vec!["add", "."],
-        vec!["commit", "-m", "initial commit"],
-    ] {
-        let status = Command::new("git")
-            .current_dir(repo_dir)
-            .args(&args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("git command failed");
-        assert!(status.success(), "git {args:?} failed");
-    }
+    std::fs::write(repo_dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    git(repo_dir, &["init", "-b", "main"]);
+    git(repo_dir, &["config", "user.email", "e2e@eggspire.local"]);
+    git(repo_dir, &["config", "user.name", "Eggspire E2E"]);
+    git(repo_dir, &["add", "."]);
+    git(repo_dir, &["commit", "-m", "initial commit"]);
 }
 
-#[tokio::test]
-async fn full_e2e_against_live_thin_server() {
-    let server_bin = find_server_bin();
-    assert!(
-        server_bin.exists(),
-        "t3code-cleaned server bundle not found at {}",
-        server_bin.display()
-    );
+/// Load the projection into the store and return the thread detail.
+async fn load_detail(client: &T3RpcClient, store: &ClientStateStore, tid: &str) -> ThreadDetailState {
+    let projection = client.get_thread_projection(tid).await.expect("getThreadProjection");
+    store.set_thread_projection(&projection);
+    store.thread_detail(tid).expect("detail in store")
+}
 
-    let run_id = t3_proto::commands::new_id();
+async fn wait_detail(
+    client: &T3RpcClient,
+    store: &ClientStateStore,
+    tid: &str,
+    what: &str,
+    pred: impl Fn(&ThreadDetailState) -> bool,
+) -> ThreadDetailState {
+    for _ in 0..240 {
+        let d = load_detail(client, store, tid).await;
+        if pred(&d) {
+            return d;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let d = load_detail(client, store, tid).await;
+    panic!(
+        "timed out waiting for {what} on {tid}: run={:?} approval={:?} checkpoints={}",
+        d.run_status,
+        d.pending_approval.as_ref().map(|a| &a.kind),
+        d.checkpoints.len()
+    );
+}
+
+/// Feed the shell stream into the store in the background, resubscribing after drops.
+fn pump_shell(client: T3RpcClient, store: ClientStateStore) {
+    tokio::spawn(async move {
+        loop {
+            if !client.wait_connected(Duration::from_secs(30)).await {
+                continue;
+            }
+            let Ok(mut stream) = client.subscribe_shell().await else {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                continue;
+            };
+            while let Some(Ok(frame)) = stream.next().await {
+                store.apply_shell_frame(&frame);
+                if store.take_needs_resubscribe() {
+                    stream.interrupt();
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn milestone_1_flow_against_live_thin_server() {
+    let server_bin = find_server_bin();
+    assert!(server_bin.exists(), "server bundle not found at {}", server_bin.display());
+
+    let run_id = commands::new_id();
     let temp_root = std::env::temp_dir().join(format!("eggspire-e2e-{run_id}"));
     let base_dir = temp_root.join("t3-home");
     let repo_dir = temp_root.join("sample-repo");
-    let creds_file = temp_root.join("credentials.json");
     std::fs::create_dir_all(&base_dir).unwrap();
     init_temp_git_repo(&repo_dir);
+    let repo = repo_dir.to_string_lossy().to_string();
 
     let port = free_port();
     let server_url = format!("http://127.0.0.1:{port}");
-    let http = reqwest::Client::new();
+    let mut server = ServerProcess::spawn(&server_bin, &base_dir, &temp_root, port);
+    wait_for_server_ready(&server_url).await;
 
-    // 1. Spawn live t3code-cleaned server
-    let mut server = ServerProcess::spawn(&server_bin, &base_dir, port);
-    wait_for_server_ready(&http, &server_url).await;
+    // 1. Pairing with the URL the server printed, then save and reload the credential.
+    let pairing_url = server.pairing_url.clone().expect("server printed a pairing URL");
+    let conn = pair_with_server("", &pairing_url, "eggspire-e2e").await.expect("pairing exchange");
+    assert_eq!(conn.server_url, server_url);
+    assert!(!conn.bearer_token.is_empty());
+    let creds = CredentialStore::with_path(temp_root.join("credentials.json"));
+    creds.save_connection(conn.clone()).expect("save connection");
+    let saved = creds.load_active().unwrap().expect("active connection");
+    assert_eq!(saved.server_url, server_url);
 
-    // 2. Issue real bearer token & persist via CredentialStore
-    let token = issue_local_token(&server_bin, &base_dir);
-    let cred_store = CredentialStore::with_path(creds_file.clone());
-    cred_store
-        .save_connection(SavedConnection {
-            id: "local-e2e".to_string(),
-            label: "Local E2E".to_string(),
-            server_url: server_url.clone(),
-            bearer_token: token.clone(),
-            environment_id: None,
-            is_tailscale: false,
-        })
-        .expect("save credentials");
-    let loaded = cred_store
-        .load_active()
-        .expect("load active credentials")
-        .expect("active connection exists");
-    assert_eq!(loaded.server_url, server_url);
-    assert_eq!(loaded.bearer_token, token);
-
-    // 3. Connect via WebSocket Effect RPC v2
-    let client = T3RpcClient::connect(&server_url, &token)
+    let client = T3RpcClient::connect(&saved.server_url, &saved.bearer_token)
         .await
-        .expect("connect to live server");
+        .expect("connect with paired token");
+    client.spawn_auto_reconnect();
 
-    let desc = client.descriptor().await.expect("descriptor cached");
-    assert!(desc.orchestration_protocol_version >= 2);
-
-    let probe = client.probe().await.expect("server.probe");
-    assert!(!probe.server_time.is_empty());
-
-    // 4. Verify thin-server provider diet (only codex, claudeAgent, kiro)
+    // 2. Thin server provider list.
     let config = client.get_config().await.expect("server.getConfig");
-    let provider_ids: Vec<&str> = config.providers.iter().map(|p| p.driver.as_str()).collect();
-    assert!(provider_ids.contains(&"codex"), "missing codex: {provider_ids:?}");
-    assert!(provider_ids.contains(&"claudeAgent"), "missing claudeAgent: {provider_ids:?}");
-    assert!(provider_ids.contains(&"kiro"), "missing kiro: {provider_ids:?}");
-    for removed in ["cursor", "fx", "opencode", "antigravity", "pi", "muse"] {
-        assert!(
-            !provider_ids.contains(&removed),
-            "removed provider '{removed}' should NOT exist in thin server: {provider_ids:?}"
-        );
+    let drivers: Vec<&str> = config.providers.iter().map(|p| p.driver.as_str()).collect();
+    for d in ["codex", "claudeAgent", "kiro"] {
+        assert!(drivers.contains(&d), "missing {d}: {drivers:?}");
+    }
+    for removed in ["cursor", "opencode", "antigravity", "pi", "muse"] {
+        assert!(!drivers.contains(&removed), "{removed} should be gone: {drivers:?}");
     }
 
-    // 5. Subscribe to shell & create real project
+    // 3. Kiro on.
+    client.set_provider_enabled("kiro", "kiro", true).await.expect("enable kiro");
+    let mut kiro_ready = false;
+    for _ in 0..80 {
+        let cfg = client.get_config().await.unwrap();
+        if let Some(k) = cfg.providers.iter().find(|p| p.instance_id == "kiro") {
+            if k.enabled && k.status == "ready" {
+                kiro_ready = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(kiro_ready, "kiro provider did not become ready");
+
+    // 4. Project + three agents in three worktrees.
     let store = ClientStateStore::new();
-    store.set_config(config);
-    let mut shell_stream = client.subscribe_shell().await.expect("subscribeShell");
-    let first_frame = shell_stream
-        .next()
-        .await
-        .expect("initial shell snapshot")
-        .expect("shell frame ok");
-    store.apply_shell_frame(&first_frame);
+    pump_shell(client.clone(), store.clone());
+    let project_id = client.create_project("Sample Repo", &repo).await.expect("project.create");
+    let entries = client.projects_search_entries(&repo, "main", 20).await.expect("searchEntries");
+    assert!(entries.to_string().contains("main.rs"));
 
-    let project_id = format!("proj-{}", t3_proto::commands::new_id());
-    let created_project = client
-        .projects_mutate(json!({
-            "type": "project.create",
-            "commandId": t3_proto::commands::new_id(),
-            "projectId": project_id,
-            "title": "Eggspire Sample Repo",
-            "workspaceRoot": repo_dir.to_string_lossy(),
-        }))
-        .await
-        .expect("projects.mutate project.create");
-    assert_eq!(
-        created_project["id"].as_str(),
-        Some(project_id.as_str()),
-        "project id mismatch"
-    );
-
-    // 6. Verify projects.searchEntries finds src/main.rs
-    let entries = client
-        .projects_search_entries(&repo_dir.to_string_lossy(), "main", 20)
-        .await
-        .expect("projects.searchEntries");
-    let entries_str = serde_json::to_string(&entries).unwrap();
-    assert!(
-        entries_str.contains("main.rs"),
-        "expected main.rs in searchEntries: {entries_str}"
-    );
-
-    // 7. Create 3 parallel threads in 3 real git worktrees
-    let model = ModelSelection {
-        provider: "claudeAgent".to_string(),
-        model: "claude-sonnet-4-5".to_string(),
-        provider_instance_id: None,
-    };
-    let mut created_threads = Vec::new();
-    for idx in 1..=3 {
-        let branch = format!("eggspire/task-{idx}");
-        let wt = client
-            .vcs_create_worktree(&repo_dir.to_string_lossy(), "main", &branch)
-            .await
-            .unwrap_or_else(|e| panic!("vcs.createWorktree #{idx} failed: {e}"));
-        let wt_path = wt
-            .get("worktree")
-            .and_then(|w| w.get("path"))
-            .and_then(|v| v.as_str())
-            .or_else(|| wt.get("path").and_then(|v| v.as_str()))
-            .expect("worktree path in vcs.createWorktree result")
-            .to_string();
-        assert!(Path::new(&wt_path).exists(), "worktree dir must exist on disk: {wt_path}");
-
-        let title = format!("Task paralel #{idx}");
+    let model = ModelSelection::new("kiro", "default");
+    let mut tids = Vec::new();
+    for n in 1..=3 {
         let tid = client
-            .create_thread_with_worktree(
+            .launch_thread(commands::launch_thread(
                 &project_id,
-                &title,
+                &format!("Tugas {n}"),
                 &model,
                 "approval-required",
-                Some(&branch),
-                Some(&wt_path),
-            )
+                "default",
+                commands::worktree_strategy("main", &format!("eggspire/task-{n}")),
+                &format!("catatan agen {n}"),
+            ))
             .await
-            .unwrap_or_else(|e| panic!("thread.create #{idx} failed: {e}"));
-        created_threads.push((tid, wt_path, branch));
+            .unwrap_or_else(|e| panic!("launchThread {n}: {e}"));
+        assert!(tid.starts_with("thread:project:"), "server thread id: {tid}");
+        tids.push(tid);
     }
 
-    // Drain shell events briefly and also verify via getThreadProjection + subscribeThread
-    for (tid, _, _) in &created_threads {
-        let proj = client
-            .get_thread_projection(tid)
-            .await
-            .expect("orchestration.getThreadProjection");
-        store.apply_thread_frame(tid, &proj);
-
-        let mut tstream = client
-            .subscribe_thread(tid)
-            .await
-            .expect("orchestration.subscribeThread");
-        if let Ok(Some(Ok(frame))) =
-            tokio::time::timeout(Duration::from_secs(3), tstream.next()).await
-        {
-            store.apply_thread_frame(tid, &frame);
+    // The shell stream shows all three, waiting on me.
+    let mut seen = false;
+    for _ in 0..120 {
+        let needs_me = store.threads_by_group(WorkStatusGroup::NeedsYou);
+        if tids.iter().all(|t| needs_me.iter().any(|r| &r.id == t)) {
+            seen = true;
+            break;
         }
-        tstream.interrupt();
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
-
-    // Re-subscribe shell to verify all 3 threads exist in server snapshot
-    shell_stream.interrupt();
-    let mut shell_stream_2 = client.subscribe_shell().await.expect("subscribeShell #2");
-    let snap2 = shell_stream_2
-        .next()
-        .await
-        .expect("shell snapshot #2")
-        .expect("shell snapshot #2 ok");
-    store.apply_shell_frame(&snap2);
-    shell_stream_2.interrupt();
-
     assert!(
-        store.threads().len() >= 3,
-        "expected >= 3 threads in shell snapshot, got {}",
-        store.threads().len()
+        seen,
+        "shell stream never showed the 3 approvals: {:?}",
+        store
+            .threads()
+            .iter()
+            .map(|t| (t.id.clone(), t.status.clone(), t.has_pending_approval()))
+            .collect::<Vec<_>>()
     );
-    for (tid, _, _) in &created_threads {
-        assert!(
-            store.threads().iter().any(|t| &t.id == tid),
-            "thread {tid} missing from shell snapshot"
-        );
-    }
 
-    // 8. Verify diff, search, usage, storage, and ACP registry RPCs
-    let first_tid = &created_threads[0].0;
-    let _ = client
-        .get_full_thread_diff(first_tid, 0)
+    // A live thread subscription delivers a snapshot for agent 1.
+    let mut tstream = client.subscribe_thread(&tids[0]).await.expect("subscribeThread");
+    let first = tokio::time::timeout(Duration::from_secs(10), tstream.next())
         .await
-        .expect("orchestration.getFullThreadDiff");
-    let search_res = client
-        .search_threads("Task paralel")
-        .await
-        .expect("orchestration.searchThreads");
-    assert!(
-        search_res.get("matches").and_then(|v| v.as_array()).is_some(),
-        "searchThreads should return matches array: {search_res}"
-    );
-    let _usage = client.get_usage_summary("2026-01-01", "2026-12-31", "UTC").await.expect("server.getUsageSummary");
-    let _db_storage = client
-        .get_database_storage()
-        .await
-        .expect("server.getDatabaseStorage");
-    let _cleanup = client
-        .get_storage_cleanup_report()
-        .await
-        .expect("server.getStorageCleanupReport");
-    let _acp_search = client
-        .search_acp_registry("")
+        .expect("thread stream frame")
+        .expect("thread stream open")
+        .expect("thread frame ok");
+    store.apply_thread_frame(&tids[0], &first);
+    assert!(store.thread_detail(&tids[0]).unwrap().loaded);
+
+    // 5. Approve each agent's file change, then read its diff.
+    let mut worktrees = Vec::new();
+    for (i, tid) in tids.iter().enumerate() {
+        let n = i + 1;
+        let d = wait_detail(&client, &store, tid, "approval", |d| d.pending_approval.is_some()).await;
+        let approval = d.pending_approval.clone().unwrap();
+        assert_eq!(approval.kind, "file-change");
+        assert!(approval.offers("accept"));
+        assert!(d.messages.iter().any(|m| m.text.contains(&format!("catatan agen {n}"))));
+        client
+            .dispatch_command(commands::runtime_request_respond(tid, &approval.request_id, "accept"))
+            .await
+            .expect("runtime-request.respond");
+
+        let d = wait_detail(&client, &store, tid, "checkpoint", |d| {
+            d.pending_approval.is_none() && !d.is_running() && d.latest_turn_count >= 1
+        })
         .await;
-    // ACP registry search may require network access in isolated sandboxes; verify RPC framing succeeds or returns a clean error.
-    let _ = _acp_search;
+        assert_eq!(d.changed_files.len(), 1, "agent {n} changed files: {:?}", d.changed_files);
+        let file = d.changed_files[0].path.clone();
+        assert_eq!(file, "eggspire-1.txt");
 
-    // 9. Verify embedded terminal RPC + alacritty_terminal buffer rendering
-    let term_cwd = &created_threads[0].1;
+        let raw = client
+            .full_thread_diff_text(tid, d.latest_turn_count as u64)
+            .await
+            .expect("getFullThreadDiff");
+        store.set_thread_diff_from_unified(tid, &raw);
+        let d = store.thread_detail(tid).unwrap();
+        assert_eq!(d.diffs.len(), 1);
+        assert!(d.diffs[0].lines.iter().any(|l| l.content.contains(&format!("catatan agen {n}"))));
+
+        let wt = d.shell.worktree_path.clone().expect("worktree path on thread");
+        assert!(Path::new(&wt).join(&file).exists(), "file in worktree {wt}");
+        assert_eq!(d.shell.branch.as_deref(), Some(format!("eggspire/task-{n}").as_str()));
+        worktrees.push(wt);
+    }
+    tstream.interrupt();
+
+    // 6a. Revert agent 3.
+    let d3 = load_detail(&client, &store, &tids[2]).await;
+    let target = d3.revert_target().cloned().expect("revert target");
+    client
+        .dispatch_command(commands::checkpoint_rollback(&tids[2], &target.scope_id, &target.checkpoint_id))
+        .await
+        .expect("checkpoint.rollback");
+    wait_detail(&client, &store, &tids[2], "rollback", |d| d.latest_turn_count == 0).await;
+    assert!(!Path::new(&worktrees[2]).join("eggspire-1.txt").exists(), "reverted file must be gone");
+    assert_eq!(client.full_thread_diff_text(&tids[2], 0).await.unwrap(), "");
+
+    // 6b. Accept agents 1 and 2: commit in their worktrees.
+    for i in 0..2 {
+        client
+            .commit_worktree(&tids[i], &worktrees[i], &format!("Eggspire: hasil agen {}", i + 1))
+            .await
+            .expect("git commit action");
+        let log = git(Path::new(&worktrees[i]), &["log", "--oneline", "-1"]);
+        assert!(log.contains(&format!("hasil agen {}", i + 1)), "commit on branch: {log}");
+        let branch = git(Path::new(&worktrees[i]), &["rev-parse", "--abbrev-ref", "HEAD"]);
+        assert_eq!(branch.trim(), format!("eggspire/task-{}", i + 1));
+    }
+    assert_eq!(git(&repo_dir, &["log", "--oneline", "main"]).lines().count(), 1, "main stays untouched");
+
+    // 7. Follow-up message on agent 1 starts a second turn; decline it.
+    let d1 = load_detail(&client, &store, &tids[0]).await;
+    client
+        .dispatch_command(commands::message_dispatch(&tids[0], "tambah catatan kedua", d1.active_run_id.as_deref()))
+        .await
+        .expect("message.dispatch");
+    let d1 = wait_detail(&client, &store, &tids[0], "second approval", |d| d.pending_approval.is_some()).await;
+    client
+        .dispatch_command(commands::runtime_request_respond(
+            &tids[0],
+            &d1.pending_approval.unwrap().request_id,
+            "decline",
+        ))
+        .await
+        .expect("decline");
+    wait_detail(&client, &store, &tids[0], "declined turn", |d| d.pending_approval.is_none() && !d.is_running())
+        .await;
+    assert!(!Path::new(&worktrees[0]).join("eggspire-2.txt").exists(), "declined change is not written");
+
+    // 8a. Terminal RPC in agent 1's worktree.
     let opened = client
-        .terminal_open(first_tid, "default", term_cwd, 100, 30)
+        .terminal_open(&tids[0], "default", &worktrees[0], 100, 30)
         .await
         .expect("terminal.open");
-    let term_id = opened
-        .get("terminalId")
-        .and_then(|v| v.as_str())
-        .unwrap_or("default")
-        .to_string();
-    client
-        .terminal_write(first_tid, &term_id, "echo EGGSPIRE_TERM_OK\n")
-        .await
-        .expect("terminal.write");
-    client
-        .terminal_resize(first_tid, &term_id, 120, 40)
-        .await
-        .expect("terminal.resize");
-    client
-        .terminal_close(first_tid, &term_id)
-        .await
-        .expect("terminal.close");
-
+    let term_id = opened.get("terminalId").and_then(Value::as_str).unwrap_or("default").to_string();
+    client.terminal_write(&tids[0], &term_id, "echo EGGSPIRE_TERM_OK\n").await.expect("terminal.write");
+    client.terminal_resize(&tids[0], &term_id, 120, 40).await.expect("terminal.resize");
+    client.terminal_close(&tids[0], &term_id).await.expect("terminal.close");
     let mut term_buf = TerminalBuffer::new(80, 24);
     term_buf.feed(b"\x1b[32mEGGSPIRE_TERM_OK\x1b[0m\r\n");
-    assert!(
-        term_buf.lines().iter().any(|l| l.contains("EGGSPIRE_TERM_OK")),
-        "alacritty_terminal buffer should render ANSI output"
-    );
+    assert!(term_buf.lines().iter().any(|l| l.contains("EGGSPIRE_TERM_OK")));
 
-    // 10. Silent reconnect after killing & restarting server on same port + base_dir
+    // 8b. Server restart: the client reconnects by itself; threads persisted.
     let mut state_rx = client.connection_state();
     server.kill_and_wait();
-
-    // Wait for Disconnected transition
-    let disconnected = tokio::time::timeout(Duration::from_secs(5), async {
+    let dropped = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if matches!(*state_rx.borrow(), ConnectionState::Disconnected) {
+            if !matches!(*state_rx.borrow(), ConnectionState::Connected { .. }) {
                 return true;
             }
             if state_rx.changed().await.is_err() {
@@ -404,43 +414,22 @@ async fn full_e2e_against_live_thin_server() {
     })
     .await
     .unwrap_or(false);
-    assert!(disconnected, "client should detect WebSocket disconnect when server dies");
+    assert!(dropped, "client should notice the server going away");
 
-    // Restart server on same port & base_dir
-    let _server2 = ServerProcess::spawn(&server_bin, &base_dir, port);
-    wait_for_server_ready(&http, &server_url).await;
+    let _server2 = ServerProcess::spawn(&server_bin, &base_dir, &temp_root, port);
+    wait_for_server_ready(&server_url).await;
+    assert!(client.wait_connected(Duration::from_secs(60)).await, "auto reconnect");
+    client.probe().await.expect("probe after reconnect");
+    let mut found = false;
+    for _ in 0..80 {
+        if tids.iter().all(|t| store.thread_shell(t).is_some()) && store.shell_synced() {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(found, "threads must persist across a restart");
 
-    client
-        .reconnect_with_backoff(15)
-        .await
-        .expect("silent reconnect after server restart");
-    assert!(matches!(
-        *client.connection_state().borrow(),
-        ConnectionState::Connected { .. }
-    ));
-
-    let probe_after = client.probe().await.expect("probe after reconnect");
-    assert!(!probe_after.server_time.is_empty());
-
-    // Confirm all 3 threads persisted across server restart
-    let mut shell_after = client
-        .subscribe_shell()
-        .await
-        .expect("subscribeShell after restart");
-    let snap_after = shell_after
-        .next()
-        .await
-        .expect("shell snapshot after restart")
-        .expect("shell snapshot after restart ok");
-    shell_after.interrupt();
-    let store_after = ClientStateStore::new();
-    store_after.apply_shell_frame(&snap_after);
-    assert!(
-        store_after.threads().len() >= 3,
-        "threads must persist across server restart"
-    );
-
-    // Cleanup temp directory
     drop(_server2);
     let _ = std::fs::remove_dir_all(&temp_root);
 }

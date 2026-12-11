@@ -13,14 +13,15 @@ pub mod methods {
 
     pub const SERVER_PROBE: RpcMethodSpec = RpcMethodSpec { tag: "server.probe", is_stream: false };
     pub const SERVER_GET_CONFIG: RpcMethodSpec = RpcMethodSpec { tag: "server.getConfig", is_stream: false };
-    pub const SUBSCRIBE_SERVER_CONFIG: RpcMethodSpec = RpcMethodSpec { tag: "subscribeServerConfig", is_stream: false };
-    pub const SUBSCRIBE_SERVER_LIFECYCLE: RpcMethodSpec = RpcMethodSpec { tag: "subscribeServerLifecycle", is_stream: false };
-    pub const SUBSCRIBE_AUTH_ACCESS: RpcMethodSpec = RpcMethodSpec { tag: "subscribeAuthAccess", is_stream: false };
+    pub const SUBSCRIBE_SERVER_CONFIG: RpcMethodSpec = RpcMethodSpec { tag: "subscribeServerConfig", is_stream: true };
+    pub const SUBSCRIBE_SERVER_LIFECYCLE: RpcMethodSpec = RpcMethodSpec { tag: "subscribeServerLifecycle", is_stream: true };
+    pub const SUBSCRIBE_AUTH_ACCESS: RpcMethodSpec = RpcMethodSpec { tag: "subscribeAuthAccess", is_stream: true };
     pub const SERVER_GET_SETTINGS: RpcMethodSpec = RpcMethodSpec { tag: "server.getSettings", is_stream: false };
     pub const SERVER_UPDATE_SETTINGS: RpcMethodSpec = RpcMethodSpec { tag: "server.updateSettings", is_stream: false };
     pub const ORCHESTRATION_DISPATCH_COMMAND: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.dispatchCommand", is_stream: false };
-    pub const ORCHESTRATION_SUBSCRIBE_SHELL: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.subscribeShell", is_stream: false };
-    pub const ORCHESTRATION_SUBSCRIBE_THREAD: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.subscribeThread", is_stream: false };
+    pub const ORCHESTRATION_LAUNCH_THREAD: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.launchThread", is_stream: false };
+    pub const ORCHESTRATION_SUBSCRIBE_SHELL: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.subscribeShell", is_stream: true };
+    pub const ORCHESTRATION_SUBSCRIBE_THREAD: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.subscribeThread", is_stream: true };
     pub const ORCHESTRATION_GET_THREAD_PROJECTION: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.getThreadProjection", is_stream: false };
     pub const ORCHESTRATION_GET_TURN_DIFF: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.getTurnDiff", is_stream: false };
     pub const ORCHESTRATION_GET_FULL_THREAD_DIFF: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.getFullThreadDiff", is_stream: false };
@@ -29,8 +30,9 @@ pub mod methods {
     pub const ORCHESTRATION_FORCE_STOP_THREAD: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.forceStopThread", is_stream: false };
     pub const ORCHESTRATION_GET_OLDER_SETTLED_THREADS: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.getOlderSettledThreads", is_stream: false };
     pub const ORCHESTRATION_GET_NATIVE_CHILD_WORK: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.getNativeChildWork", is_stream: false };
-    pub const ORCHESTRATION_SUBSCRIBE_COMMAND_OUTPUT: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.subscribeCommandOutput", is_stream: false };
+    pub const ORCHESTRATION_SUBSCRIBE_COMMAND_OUTPUT: RpcMethodSpec = RpcMethodSpec { tag: "orchestration.subscribeCommandOutput", is_stream: true };
     pub const PROJECTS_LIST_ENTRIES: RpcMethodSpec = RpcMethodSpec { tag: "projects.listEntries", is_stream: false };
+    pub const PROJECTS_MUTATE: RpcMethodSpec = RpcMethodSpec { tag: "projects.mutate", is_stream: false };
     pub const PROJECTS_SEARCH_ENTRIES: RpcMethodSpec = RpcMethodSpec { tag: "projects.searchEntries", is_stream: false };
     pub const PROJECTS_CREATE_NEW: RpcMethodSpec = RpcMethodSpec { tag: "projects.createNew", is_stream: false };
     pub const FILESYSTEM_BROWSE: RpcMethodSpec = RpcMethodSpec { tag: "filesystem.browse", is_stream: false };
@@ -39,19 +41,19 @@ pub mod methods {
     pub const VCS_REMOVE_WORKTREE: RpcMethodSpec = RpcMethodSpec { tag: "vcs.removeWorktree", is_stream: false };
     pub const VCS_LIST_REFS: RpcMethodSpec = RpcMethodSpec { tag: "vcs.listRefs", is_stream: false };
     pub const VCS_SWITCH_REF: RpcMethodSpec = RpcMethodSpec { tag: "vcs.switchRef", is_stream: false };
-    pub const SUBSCRIBE_VCS_STATUS: RpcMethodSpec = RpcMethodSpec { tag: "subscribeVcsStatus", is_stream: false };
-    pub const SUBSCRIBE_VCS_BRANCH: RpcMethodSpec = RpcMethodSpec { tag: "subscribeVcsBranch", is_stream: false };
-    pub const SUBSCRIBE_WORKTREE_SETUP: RpcMethodSpec = RpcMethodSpec { tag: "subscribeWorktreeSetup", is_stream: false };
-    pub const GIT_RUN_STACKED_ACTION: RpcMethodSpec = RpcMethodSpec { tag: "git.runStackedAction", is_stream: false };
+    pub const SUBSCRIBE_VCS_STATUS: RpcMethodSpec = RpcMethodSpec { tag: "subscribeVcsStatus", is_stream: true };
+    pub const SUBSCRIBE_VCS_BRANCH: RpcMethodSpec = RpcMethodSpec { tag: "subscribeVcsBranch", is_stream: true };
+    pub const SUBSCRIBE_WORKTREE_SETUP: RpcMethodSpec = RpcMethodSpec { tag: "subscribeWorktreeSetup", is_stream: true };
+    pub const GIT_RUN_STACKED_ACTION: RpcMethodSpec = RpcMethodSpec { tag: "git.runStackedAction", is_stream: true };
     pub const PROVIDER_AUTH_START: RpcMethodSpec = RpcMethodSpec { tag: "provider.auth.start", is_stream: false };
     pub const PROVIDER_AUTH_COMPLETE: RpcMethodSpec = RpcMethodSpec { tag: "provider.auth.complete", is_stream: false };
     pub const PROVIDER_AUTH_RESPOND: RpcMethodSpec = RpcMethodSpec { tag: "provider.auth.respond", is_stream: false };
     pub const PROVIDER_AUTH_CANCEL: RpcMethodSpec = RpcMethodSpec { tag: "provider.auth.cancel", is_stream: false };
     pub const PROVIDER_AUTH_LOGOUT: RpcMethodSpec = RpcMethodSpec { tag: "provider.auth.logout", is_stream: false };
-    pub const PROVIDER_AUTH_SUBSCRIBE: RpcMethodSpec = RpcMethodSpec { tag: "provider.auth.subscribe", is_stream: false };
+    pub const PROVIDER_AUTH_SUBSCRIBE: RpcMethodSpec = RpcMethodSpec { tag: "provider.auth.subscribe", is_stream: true };
     pub const PROVIDER_INSTALL_START: RpcMethodSpec = RpcMethodSpec { tag: "provider.install.start", is_stream: false };
     pub const PROVIDER_INSTALL_CANCEL: RpcMethodSpec = RpcMethodSpec { tag: "provider.install.cancel", is_stream: false };
-    pub const PROVIDER_INSTALL_SUBSCRIBE: RpcMethodSpec = RpcMethodSpec { tag: "provider.install.subscribe", is_stream: false };
+    pub const PROVIDER_INSTALL_SUBSCRIBE: RpcMethodSpec = RpcMethodSpec { tag: "provider.install.subscribe", is_stream: true };
     pub const PROVIDER_INSTALL_REMOVE: RpcMethodSpec = RpcMethodSpec { tag: "provider.install.remove", is_stream: false };
     pub const SERVER_REFRESH_PROVIDERS: RpcMethodSpec = RpcMethodSpec { tag: "server.refreshProviders", is_stream: false };
     pub const SERVER_SEARCH_ACP_REGISTRY: RpcMethodSpec = RpcMethodSpec { tag: "server.searchAcpRegistry", is_stream: false };
@@ -64,17 +66,17 @@ pub mod methods {
     pub const ATTACHMENTS_CREATE_UPLOAD_URL: RpcMethodSpec = RpcMethodSpec { tag: "attachments.createUploadUrl", is_stream: false };
     pub const ASSETS_CREATE_URL: RpcMethodSpec = RpcMethodSpec { tag: "assets.createUrl", is_stream: false };
     pub const TERMINAL_OPEN: RpcMethodSpec = RpcMethodSpec { tag: "terminal.open", is_stream: false };
-    pub const TERMINAL_ATTACH: RpcMethodSpec = RpcMethodSpec { tag: "terminal.attach", is_stream: false };
+    pub const TERMINAL_ATTACH: RpcMethodSpec = RpcMethodSpec { tag: "terminal.attach", is_stream: true };
     pub const TERMINAL_WRITE: RpcMethodSpec = RpcMethodSpec { tag: "terminal.write", is_stream: false };
     pub const TERMINAL_RESIZE: RpcMethodSpec = RpcMethodSpec { tag: "terminal.resize", is_stream: false };
     pub const TERMINAL_CLEAR: RpcMethodSpec = RpcMethodSpec { tag: "terminal.clear", is_stream: false };
     pub const TERMINAL_CLOSE: RpcMethodSpec = RpcMethodSpec { tag: "terminal.close", is_stream: false };
-    pub const SUBSCRIBE_TERMINAL_METADATA: RpcMethodSpec = RpcMethodSpec { tag: "subscribeTerminalMetadata", is_stream: false };
+    pub const SUBSCRIBE_TERMINAL_METADATA: RpcMethodSpec = RpcMethodSpec { tag: "subscribeTerminalMetadata", is_stream: true };
     pub const SERVER_GET_USAGE_SUMMARY: RpcMethodSpec = RpcMethodSpec { tag: "server.getUsageSummary", is_stream: false };
     pub const SERVER_REFRESH_USAGE_RATES: RpcMethodSpec = RpcMethodSpec { tag: "server.refreshUsageRates", is_stream: false };
-    pub const SERVER_GET_STORAGE_CLEANUP_REPORT: RpcMethodSpec = RpcMethodSpec { tag: "server.getStorageCleanupReport", is_stream: false };
+    pub const SERVER_GET_STORAGE_CLEANUP_REPORT: RpcMethodSpec = RpcMethodSpec { tag: "server.getStorageCleanupReport", is_stream: true };
     pub const SERVER_RUN_STORAGE_CLEANUP: RpcMethodSpec = RpcMethodSpec { tag: "server.runStorageCleanup", is_stream: false };
-    pub const SERVER_GET_DATABASE_STORAGE: RpcMethodSpec = RpcMethodSpec { tag: "server.getDatabaseStorage", is_stream: false };
+    pub const SERVER_GET_DATABASE_STORAGE: RpcMethodSpec = RpcMethodSpec { tag: "server.getDatabaseStorage", is_stream: true };
     pub const SERVER_RECLAIM_DATABASE_SPACE: RpcMethodSpec = RpcMethodSpec { tag: "server.reclaimDatabaseSpace", is_stream: false };
     pub const SERVER_UPSERT_KEYBINDING: RpcMethodSpec = RpcMethodSpec { tag: "server.upsertKeybinding", is_stream: false };
     pub const SERVER_REMOVE_KEYBINDING: RpcMethodSpec = RpcMethodSpec { tag: "server.removeKeybinding", is_stream: false };
@@ -88,6 +90,7 @@ pub mod methods {
         SERVER_GET_SETTINGS,
         SERVER_UPDATE_SETTINGS,
         ORCHESTRATION_DISPATCH_COMMAND,
+        ORCHESTRATION_LAUNCH_THREAD,
         ORCHESTRATION_SUBSCRIBE_SHELL,
         ORCHESTRATION_SUBSCRIBE_THREAD,
         ORCHESTRATION_GET_THREAD_PROJECTION,
@@ -100,6 +103,7 @@ pub mod methods {
         ORCHESTRATION_GET_NATIVE_CHILD_WORK,
         ORCHESTRATION_SUBSCRIBE_COMMAND_OUTPUT,
         PROJECTS_LIST_ENTRIES,
+        PROJECTS_MUTATE,
         PROJECTS_SEARCH_ENTRIES,
         PROJECTS_CREATE_NEW,
         FILESYSTEM_BROWSE,

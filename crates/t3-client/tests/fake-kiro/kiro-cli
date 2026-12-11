@@ -1,0 +1,111 @@
+#!/usr/bin/env node
+// Fake `kiro-cli` for Eggspire Code E2E tests: answers the status probes and speaks
+// ACP v1 over stdio in `acp` mode. Every prompt asks permission to write one file
+// in the session cwd, writes it when allowed, then ends the turn.
+import { appendFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { createInterface } from "node:readline";
+
+const args = process.argv.slice(2);
+const log = (m) => { if (process.env.FAKE_KIRO_LOG) appendFileSync(process.env.FAKE_KIRO_LOG, `[${process.pid}] ${m}\n`); };
+log(`argv ${JSON.stringify(args)}`);
+
+if (args[0] === "--version") { console.log("kiro-cli 2.32.0"); process.exit(0); }
+if (args[0] === "whoami") { console.log(JSON.stringify({ accountType: "Pro", email: "e2e@eggspire.local" })); process.exit(0); }
+if (args[0] === "chat" && args.includes("--list-models")) {
+  console.log(JSON.stringify({ default_model: "auto", models: [
+    { model_id: "auto", model_name: "Auto" },
+    { model_id: "claude-sonnet-5", model_name: "Claude Sonnet 5" },
+  ] }));
+  process.exit(0);
+}
+if (args[0] !== "acp") { console.error(`fake kiro-cli: unsupported ${args.join(" ")}`); process.exit(2); }
+
+let nextId = 1;
+const pending = new Map();
+const sessions = new Map();
+const send = (msg) => { const s = JSON.stringify({ jsonrpc: "2.0", ...msg }); log(`>> ${s}`); process.stdout.write(s + "\n"); };
+const request = (method, params) => new Promise((resolve) => { const id = `fk-${nextId++}`; pending.set(id, resolve); send({ id, method, params }); });
+const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
+const configOptions = (s) => [
+  { id: "model", name: "Model", type: "select", currentValue: s.model, options: [ { value: "auto", name: "Auto" }, { value: "claude-sonnet-5", name: "Claude Sonnet 5" } ] },
+  { id: "autopilot", name: "Autopilot", type: "select", currentValue: s.autopilot, options: [ { value: "on", name: "On" }, { value: "off", name: "Off" } ] },
+];
+
+async function prompt(params) {
+  const s = sessions.get(params.sessionId);
+  // T3 Code wraps the user's message in its own instructions.
+  const full = (params.prompt || []).filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
+  // The user's own words sit inside <user_request>; fall back to the last line.
+  const tagged = /<user_request>\s*([\s\S]*?)\s*<\/user_request>/.exec(full);
+  const text = tagged ? tagged[1].trim() : full.split("\n").map((l) => l.trim()).filter(Boolean).pop() || "";
+  s.turn += 1;
+  s.cancelled = false;
+  const file = join(s.cwd, `eggspire-${s.turn}.txt`);
+  const toolCallId = `tc-${s.turn}-${Date.now()}`;
+  update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Saya kerjakan: ${text}. ` } });
+  update(params.sessionId, { sessionUpdate: "tool_call", toolCallId, title: `Write ${file}`, kind: "edit", status: "pending",
+    locations: [{ path: file }], content: [{ type: "diff", path: file, oldText: null, newText: `${text}\n` }] });
+  let allowed = s.autopilot === "on";
+  if (!allowed) {
+    const res = await request("session/request_permission", { sessionId: params.sessionId,
+      toolCall: { toolCallId, title: `Write ${file}`, kind: "edit", status: "pending", locations: [{ path: file }],
+        content: [{ type: "diff", path: file, oldText: null, newText: `${text}\n` }] },
+      options: [ { optionId: "allow", name: "Allow once", kind: "allow_once" }, { optionId: "reject", name: "Reject", kind: "reject_once" } ] });
+    const outcome = res?.result?.outcome;
+    allowed = outcome?.outcome === "selected" && outcome.optionId === "allow";
+    if (outcome?.outcome === "cancelled" || s.cancelled) {
+      update(params.sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" });
+      return { stopReason: "cancelled" };
+    }
+  }
+  if (allowed) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${text}\n`);
+    update(params.sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
+    update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Selesai, file eggspire-${s.turn}.txt dibuat.` } });
+  } else {
+    update(params.sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" });
+    update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Izin ditolak, tidak ada perubahan." } });
+  }
+  return { stopReason: "end_turn" };
+}
+
+async function handle(msg) {
+  if (msg.method === undefined) { const r = pending.get(msg.id); pending.delete(msg.id); r?.(msg); return; }
+  const { id, method, params } = msg;
+  const reply = (result) => id !== undefined && send({ id, result });
+  const fail = (code, message) => id !== undefined && send({ id, error: { code, message } });
+  switch (method) {
+    case "initialize":
+      return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: false, audio: false, embeddedContext: false }, mcpCapabilities: { http: false, sse: false } }, authMethods: [], agentInfo: { name: "fake-kiro", version: "2.32.0" } });
+    case "authenticate": return reply({});
+    case "session/new": {
+      const sessionId = `fake-${process.pid}-${nextId++}`;
+      sessions.set(sessionId, { cwd: params.cwd, turn: 0, model: "auto", autopilot: "on" });
+      return reply({ sessionId, configOptions: configOptions(sessions.get(sessionId)) });
+    }
+    case "session/load": {
+      // Real kiro-cli resumes a saved session; here the turn count continues from the files
+      // earlier turns wrote, so a resumed session writes the next eggspire-N.txt.
+      let turn = 0;
+      try { turn = readdirSync(params.cwd).filter((f) => /^eggspire-\d+\.txt$/.test(f)).length; } catch {}
+      sessions.set(params.sessionId, { cwd: params.cwd, turn, model: "auto", autopilot: "on" });
+      return reply({ configOptions: configOptions(sessions.get(params.sessionId)) });
+    }
+    case "session/set_config_option": {
+      const s = sessions.get(params.sessionId);
+      if (s && params.configId in s) s[params.configId] = params.value;
+      return reply({ configOptions: s ? configOptions(s) : [] });
+    }
+    case "session/set_mode": case "session/set_model": return reply({});
+    case "session/prompt": return reply(await prompt(params));
+    case "session/cancel": { const s = sessions.get(params?.sessionId); if (s) s.cancelled = true; for (const [, r] of pending) r({ result: { outcome: { outcome: "cancelled" } } }); pending.clear(); return; }
+    case "_kiro/config/template": return reply({ configOptions: [] });
+    default: return fail(-32601, `Method not found: ${method}`);
+  }
+}
+
+const rl = createInterface({ input: process.stdin });
+rl.on("line", (line) => { log(`<< ${line}`); let msg; try { msg = JSON.parse(line); } catch { return; } handle(msg).catch((e) => log(`error ${e?.stack}`)); });
+rl.on("close", () => process.exit(0));

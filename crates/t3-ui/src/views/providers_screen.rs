@@ -2,7 +2,12 @@ use crate::app::EggspireApp;
 use crate::state::ActiveScreen;
 use crate::theme::{BUTTON_RADIUS, EggspireTheme, FONT_FAMILY, PANEL_GAP};
 use crate::views::{ghost_button, primary_button, secondary_button, surface_panel};
-use gpui_kit::{Context, Div, IntoElement, ParentElement, SharedString, Styled, div, px};
+use crate::state::UiRpcIntent;
+use gpui_kit::component::input::Input;
+use gpui_kit::{
+    Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, px,
+};
 
 pub fn render_providers_screen(
     app: &EggspireApp,
@@ -42,7 +47,19 @@ pub fn render_providers_screen(
                         .text_color(theme.text)
                         .child("Provider"),
                 ),
-        );
+        )
+        .child(secondary_button(
+            "btn-providers-refresh",
+            "Periksa ulang",
+            None,
+            theme,
+            |this, _, _, cx| {
+                this.state.status_notice = Some("Memeriksa ulang provider…".to_string());
+                this.state.emit(UiRpcIntent::RefreshProviders);
+                cx.notify();
+            },
+            cx,
+        ));
 
     // Built-in providers section ("Bawaan": Claude, Codex, Kiro with 32x32 1:1 logo slot)
     let mut builtin_col = div().flex().flex_col().gap(px(8.0)).child(
@@ -56,20 +73,28 @@ pub fn render_providers_screen(
     for prov in &config.providers {
         let display_name = prov.display_name.clone().unwrap_or_else(|| prov.driver.clone());
         let is_ready = prov.status == "ready";
+        let enabled = prov.enabled;
+        let installed = prov.installed;
+        let needs_login = installed && prov.auth.status == "unauthenticated";
         let initial = display_name
             .chars()
             .next()
             .unwrap_or('P')
             .to_string();
-        let status_line = prov.auth.label.clone().unwrap_or_else(|| {
-            if is_ready {
-                "Terhubung".to_string()
-            } else if prov.installed {
-                "Perlu login".to_string()
-            } else {
-                "Belum terpasang".to_string()
-            }
-        });
+        let mut status_line = if !enabled {
+            "Nonaktif".to_string()
+        } else if !installed {
+            "CLI belum terpasang di mesin server".to_string()
+        } else if needs_login {
+            format!("Perlu login di mesin server ({})", login_hint(&prov.driver))
+        } else if is_ready {
+            prov.auth.label.clone().unwrap_or_else(|| "Siap".to_string())
+        } else {
+            prov.message.clone().unwrap_or_else(|| prov.status.clone())
+        };
+        if let Some(v) = &prov.version {
+            status_line.push_str(&format!(" · v{v}"));
+        }
         let pid = prov.instance_id.clone();
 
         builtin_col = builtin_col.child(
@@ -124,11 +149,11 @@ pub fn render_providers_screen(
                 )
                 .child(secondary_button(
                     SharedString::from(format!("btn-prov-{}", prov.instance_id)),
-                    if is_ready { "Kelola" } else { "Hubungkan" },
+                    if enabled { "Nonaktifkan" } else { "Aktifkan" },
                     None,
                     theme,
                     move |this, _, _, cx| {
-                        this.state.status_notice = Some(format!("Membuka pengaturan provider {pid}"));
+                        this.state.toggle_provider(&pid);
                         cx.notify();
                     },
                     cx,
@@ -143,7 +168,34 @@ pub fn render_providers_screen(
             .font_weight(gpui_kit::FontWeight::MEDIUM)
             .text_color(theme.text_muted)
             .child("Dari ACP Registry"),
+    )
+    .child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().flex_1().child(Input::new(&app.acp_search_input).id("input-acp-search")))
+            .child(secondary_button(
+                "btn-acp-search",
+                "Cari",
+                None,
+                theme,
+                |this, _, _, cx| {
+                    this.state.search_acp();
+                    cx.notify();
+                },
+                cx,
+            )),
     );
+    if acp_agents.is_empty() {
+        acp_col = acp_col.child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.text_tertiary)
+                .child("Tekan Cari untuk memuat daftar agen dari ACP Registry."),
+        );
+    }
 
     for agent in &acp_agents {
         let aid = agent.id.clone();
@@ -151,7 +203,7 @@ pub fn render_providers_screen(
         let btn = if installed {
             secondary_button(
                 SharedString::from(format!("btn-acp-{}", agent.id)),
-                "Hapus",
+                if app.state.live { "Terpasang" } else { "Hapus" },
                 None,
                 theme,
                 move |this, _, _, cx| {
@@ -219,14 +271,14 @@ pub fn render_providers_screen(
             div()
                 .text_size(px(13.0))
                 .text_color(theme.text_secondary)
-                .child("Atau pakai agent ACP lokal lewat perintah CLI kustom."),
+                .child("Agen yang dipasang muncul sebagai provider dan bisa dipilih di composer."),
         )
         .child(ghost_button(
             "btn-local-acp",
-            "Tambah perintah lokal",
+            "Muat ulang",
             theme,
             |this, _, _, cx| {
-                this.state.status_notice = Some("Masukkan perintah ACP lokal di Pengaturan".to_string());
+                this.state.emit(UiRpcIntent::RefreshProviders);
                 cx.notify();
             },
             cx,
@@ -238,12 +290,14 @@ pub fn render_providers_screen(
         .child(header)
         .child(
             div()
+                .id("providers-scroll")
                 .flex()
                 .flex_col()
                 .flex_1()
                 .gap(px(12.0))
                 .px(px(20.0))
                 .py(px(8.0))
+                .overflow_y_scroll()
                 .child(builtin_col)
                 .child(acp_col)
                 .child(local_acp),
@@ -256,4 +310,13 @@ pub fn render_providers_screen(
         .gap(px(PANEL_GAP))
         .font_family(FONT_FAMILY)
         .child(panel)
+}
+
+fn login_hint(driver: &str) -> &'static str {
+    match driver {
+        "claudeAgent" => "claude login",
+        "codex" => "codex login",
+        "kiro" => "kiro-cli login",
+        _ => "login CLI agen",
+    }
 }

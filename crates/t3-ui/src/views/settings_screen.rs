@@ -2,6 +2,7 @@ use crate::app::EggspireApp;
 use crate::state::{ActiveScreen, UiRpcIntent};
 use crate::theme::{BUTTON_RADIUS, EggspireTheme, FONT_FAMILY, PANEL_GAP};
 use crate::views::{ghost_button, primary_button, secondary_button, surface_panel};
+use gpui_kit::component::input::Input;
 use gpui_kit::{
     Context, Div, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt, div, px,
@@ -98,7 +99,7 @@ pub fn render_settings_screen(
                             div()
                                 .text_size(px(14.0))
                                 .text_color(theme.text)
-                                .child(format!("Mode izin: {}", app.state.permission_mode)),
+                                .child(format!("Mode izin: {}", app.state.permission_label())),
                         )
                         .child(secondary_button(
                             "btn-settings-perm",
@@ -130,15 +131,43 @@ pub fn render_settings_screen(
                     div()
                         .text_size(px(14.0))
                         .text_color(theme.text)
-                        .child(format!("URL: {}", app.state.server_url)),
+                        .child(format!(
+                            "URL: {}{}",
+                            app.state.server_url,
+                            if app.state.is_tailscale { " · Tailscale" } else { "" }
+                        )),
                 )
                 .child(
                     div()
                         .text_size(px(12.0))
                         .text_color(theme.text_tertiary)
                         .child(app.state.connection_label.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().flex_1().child(Input::new(&app.pairing_input).id("input-pairing")))
+                        .child(primary_button(
+                            "btn-pair",
+                            "Hubungkan",
+                            None,
+                            theme,
+                            |this, _, window, cx| this.pair(window, cx),
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_tertiary)
+                        .child("Jalankan `t3 serve` di mesin server, salin baris Pairing URL. Untuk remote, pakai alamat Tailscale (100.x atau *.ts.net)."),
                 ),
         )
+        // Projects (repos the server can open)
+        .child(render_projects(app, theme, cx))
         // Usage summary
         .child(
             div()
@@ -192,6 +221,7 @@ pub fn render_settings_screen(
                     theme,
                     |this, _, _, cx| {
                         this.state.status_notice = Some("Pembersihan penyimpanan dijalankan".to_string());
+                        this.state.storage_summary = "Membersihkan…".to_string();
                         this.state.emit(UiRpcIntent::RunStorageCleanup);
                         cx.notify();
                     },
@@ -213,7 +243,7 @@ pub fn render_settings_screen(
             .text_color(theme.text_muted)
             .child("Log sesi"),
     );
-    for line in &app.state.logs {
+    for line in app.state.logs.iter().rev().take(30) {
         logs_col = logs_col.child(
             div()
                 .text_size(px(12.0))
@@ -238,8 +268,10 @@ pub fn render_settings_screen(
         .child(shortcut_row("Buka Diff", "D", theme))
         .child(shortcut_row("Izinkan / Selalu / Tolak", "Y / A / N", theme))
         .child(shortcut_row("Batalkan turn / Terima, commit", "U / C", theme))
-        .child(shortcut_row("Cari thread & file", "Ctrl K", theme))
-        .child(shortcut_row("Kirim pesan", "Ctrl ↵", theme));
+        .child(shortcut_row("Terminal", "T", theme))
+        .child(shortcut_row("Tulis pesan / keluar dari kolom", "I / Esc", theme))
+        .child(shortcut_row("Cari thread", "Ctrl K", theme))
+        .child(shortcut_row("Kirim pesan", "Enter atau Ctrl ↵", theme));
 
     let right_panel = surface_panel(theme.child_panel_bg, theme.border)
         .w(px(360.0))
@@ -276,15 +308,7 @@ pub fn render_search_palette(
     theme: &EggspireTheme,
     cx: &mut Context<EggspireApp>,
 ) -> impl gpui_kit::IntoElement {
-    let q = app.state.search_query.to_lowercase();
-    let matches: Vec<_> = app
-        .state
-        .store
-        .threads()
-        .into_iter()
-        .filter(|t| q.is_empty() || t.title.to_lowercase().contains(&q))
-        .collect();
-
+    let matches = app.state.search_results();
     let mut list = div().flex().flex_col().gap(px(4.0));
     for t in matches {
         let tid = t.id.clone();
@@ -300,13 +324,16 @@ pub fn render_search_palette(
                 .rounded(px(BUTTON_RADIUS))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.active_bg))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.search_palette_open = false;
-                    this.state.open_thread(&tid);
-                    cx.notify();
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_from_search(&tid, window, cx);
                 }))
-                .child(div().text_size(px(14.0)).text_color(theme.text).child(t.title))
-                .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(t.status.unwrap_or_else(|| "idle".to_string())))
+                .child(div().text_size(px(14.0)).text_color(theme.text).truncate().child(t.title.clone()))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_muted)
+                        .child(format!("{} · {}", t.work_group().label(), t.branch.clone().unwrap_or_default())),
+                )
                 .test_support(),
         );
     }
@@ -332,28 +359,83 @@ pub fn render_search_palette(
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(if app.state.search_query.is_empty() {
-                            "Cari thread atau @file…".to_string()
-                        } else {
-                            app.state.search_query.clone()
-                        }),
-                )
+                .child(div().flex_1().child(Input::new(&app.search_input).id("input-search")))
                 .child(ghost_button(
                     "btn-close-search",
                     "Tutup  Esc",
                     theme,
-                    |this, _, _, cx| {
-                        this.state.search_palette_open = false;
-                        cx.notify();
+                    |this, _, window, cx| {
+                        this.toggle_search(window, cx);
                     },
                     cx,
                 )),
         )
         .child(list)
         .test_support()
+}
+
+fn render_projects(app: &EggspireApp, theme: &EggspireTheme, cx: &mut Context<EggspireApp>) -> Div {
+    let mut col = div().flex().flex_col().gap(px(6.0)).child(
+        div()
+            .text_size(px(12.0))
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+            .text_color(theme.text_muted)
+            .child("Proyek (repo di mesin server)"),
+    );
+    for p in app.state.store.projects() {
+        let is_active = app.state.active_project_id.as_deref() == Some(p.id.as_str());
+        let pid = p.id.clone();
+        col = col.child(
+            div()
+                .id(SharedString::from(format!("settings-proj-{}", p.id)))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(BUTTON_RADIUS))
+                .cursor_pointer()
+                .when_active(is_active, theme)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.active_project_id = Some(pid.clone());
+                    cx.notify();
+                }))
+                .child(div().text_size(px(14.0)).text_color(theme.text).child(p.title.clone()))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_tertiary)
+                        .truncate()
+                        .child(p.workspace_root.clone()),
+                )
+                .test_support(),
+        );
+    }
+    col.child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().flex_1().child(Input::new(&app.project_path_input).id("input-project-path")))
+            .child(secondary_button(
+                "btn-add-project",
+                "Tambah proyek",
+                None,
+                theme,
+                |this, _, window, cx| this.add_project(window, cx),
+                cx,
+            )),
+    )
+}
+
+trait ActiveRow {
+    fn when_active(self, active: bool, theme: &EggspireTheme) -> Self;
+}
+
+impl ActiveRow for gpui_kit::Stateful<Div> {
+    fn when_active(self, active: bool, theme: &EggspireTheme) -> Self {
+        if active { self.bg(theme.active_bg) } else { self }
+    }
 }

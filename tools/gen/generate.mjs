@@ -35,6 +35,7 @@ const SELECTED_RPCS = [
   "server.updateSettings",
   // Orchestration / thread (core)
   "orchestration.dispatchCommand",
+  "orchestration.launchThread",
   "orchestration.subscribeShell",
   "orchestration.subscribeThread",
   "orchestration.getThreadProjection",
@@ -48,6 +49,7 @@ const SELECTED_RPCS = [
   "orchestration.subscribeCommandOutput",
   // Project / workspace
   "projects.listEntries",
+  "projects.mutate",
   "projects.searchEntries",
   "projects.createNew",
   "filesystem.browse",
@@ -128,7 +130,10 @@ for (const tag of SELECTED_RPCS) {
   if (!rpc) {
     throw new Error(`RPC method not found in WsRpcGroup: ${tag}`);
   }
-  const isStream = Boolean(rpc.stream || (rpc.successSchema && rpc.successSchema._tag === "Stream"));
+  const isStream = Boolean(
+    rpc.stream ||
+      (rpc.successSchema && "~effect/rpc/RpcSchema/StreamSchema" in rpc.successSchema),
+  );
   catalog[tag] = {
     tag,
     isStream,

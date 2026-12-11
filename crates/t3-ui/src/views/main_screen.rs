@@ -25,7 +25,17 @@ pub fn render_main_screen(
         .gap(px(20.0))
         .px(px(20.0))
         .py(px(16.0))
-        .overflow_hidden();
+        .id("work-list")
+        .overflow_y_scroll();
+
+    if !app.state.live && app.state.store.threads().is_empty() {
+        list_body = list_body.child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.text_secondary)
+                .child("Belum terhubung ke server. Buka Pengaturan, tempel Pairing URL dari `t3 serve`, lalu tekan Hubungkan."),
+        );
+    }
 
     // Multi-repo project strip (plain text selector, no badges)
     if !projects.is_empty() {
@@ -54,24 +64,9 @@ pub fn render_main_screen(
         list_body = list_body.child(repo_row);
     }
 
-    list_body = list_body.child(render_section(
-        "Perlu kamu",
-        &needs_you,
-        theme,
-        cx,
-    ));
-    list_body = list_body.child(render_section(
-        "Siap direview",
-        &ready_review,
-        theme,
-        cx,
-    ));
-    list_body = list_body.child(render_section(
-        "Sedang berjalan",
-        &running,
-        theme,
-        cx,
-    ));
+    list_body = list_body.child(render_section(app, "Perlu kamu", &needs_you, theme, cx));
+    list_body = list_body.child(render_section(app, "Siap direview", &ready_review, theme, cx));
+    list_body = list_body.child(render_section(app, "Sedang berjalan", &running, theme, cx));
 
     // Collapsible "Sudah selesai hari ini"
     let done_label = if app.state.done_today_expanded {
@@ -95,7 +90,7 @@ pub fn render_main_screen(
     );
     if app.state.done_today_expanded {
         for thread in &done_today {
-            done_block = done_block.child(render_thread_row(thread, theme, cx));
+            done_block = done_block.child(render_thread_row(app, thread, theme, cx));
         }
     }
     list_body = list_body.child(done_block);
@@ -124,9 +119,8 @@ pub fn render_main_screen(
                     "nav-search",
                     "Cari  Ctrl K",
                     theme,
-                    |this, _, _, cx| {
-                        this.state.search_palette_open = true;
-                        cx.notify();
+                    |this, _, window, cx| {
+                        this.toggle_search(window, cx);
                     },
                     cx,
                 ))
@@ -166,9 +160,8 @@ pub fn render_main_screen(
                     "Thread baru",
                     Some("N"),
                     theme,
-                    |this, _, _, cx| {
-                        this.state.create_new_thread();
-                        cx.notify();
+                    |this, _, window, cx| {
+                        this.new_task(window, cx);
                     },
                     cx,
                 )),
@@ -200,13 +193,16 @@ pub fn render_main_screen(
         for thread in running.iter().chain(needs_you.iter()) {
             let tid_open = thread.id.clone();
             let tid_split = thread.id.clone();
-            let model_label = thread.model_display_name();
-            let detail_snippet = app
+            let model_label = app
                 .state
-                .store
-                .thread_detail(&thread.id)
-                .and_then(|d| d.messages.last().map(|m| m.text.clone()))
-                .unwrap_or_else(|| "Menunggu instruksi berikutnya…".to_string());
+                .model_label(&thread.model_selection.provider, &thread.model_selection.model);
+            let detail_snippet = if thread.has_pending_approval() {
+                "Menunggu izin kamu".to_string()
+            } else {
+                thread
+                    .last_activity_summary()
+                    .unwrap_or_else(|| "Agen sedang bekerja…".to_string())
+            };
 
             right_body = right_body.child(
                 div()
@@ -299,6 +295,7 @@ pub fn render_main_screen(
 }
 
 fn render_section(
+    app: &EggspireApp,
     heading: &str,
     threads: &[ThreadShell],
     theme: &EggspireTheme,
@@ -323,26 +320,32 @@ fn render_section(
         );
     } else {
         for thread in threads {
-            section = section.child(render_thread_row(thread, theme, cx));
+            section = section.child(render_thread_row(app, thread, theme, cx));
         }
     }
     section
 }
 
 fn render_thread_row(
+    app: &EggspireApp,
     thread: &ThreadShell,
     theme: &EggspireTheme,
     cx: &mut Context<EggspireApp>,
 ) -> impl IntoElement {
     let tid = thread.id.clone();
-    let model = thread.model_display_name();
-    let right_meta = if thread.has_pending_approval {
+    let model = app
+        .state
+        .model_label(&thread.model_selection.provider, &thread.model_selection.model);
+    let right_meta = if thread.has_pending_approval() {
         "Menunggu izin".to_string()
+    } else if thread.has_error() {
+        "Gagal".to_string()
     } else if thread.changed_files_count > 0 {
         format!("{} file diubah", thread.changed_files_count)
     } else {
-        thread.updated_at.clone().unwrap_or_default()
+        crate::state::relative_time(thread.updated_at.as_deref().unwrap_or_default())
     };
+    let branch = thread.branch.clone().unwrap_or_default();
 
     div()
         .id(SharedString::from(format!("thread-row-{}", thread.id)))
@@ -371,6 +374,7 @@ fn render_thread_row(
                         .text_size(px(14.0))
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                         .text_color(theme.text)
+                        .truncate()
                         .child(thread.title.clone()),
                 )
                 .child(
@@ -378,6 +382,13 @@ fn render_thread_row(
                         .text_size(px(12.0))
                         .text_color(theme.text_muted)
                         .child(model),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_tertiary)
+                        .truncate()
+                        .child(branch),
                 ),
         )
         .child(

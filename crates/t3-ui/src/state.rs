@@ -1,10 +1,11 @@
 use crate::theme::ThemeMode;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender};
 use t3_client::{ClientStateStore, TerminalBuffer};
 use t3_proto::{
     AcpRegistryAgent, ChangedFileStat, CheckpointEntry, MessageRole, ModelSelection,
-    PendingApproval, ProjectShell, ServerConfigSnapshot, ServerProvider, SubagentSummary,
-    ThreadDetailState, ThreadMessage, ThreadShell, WorkStatusGroup, parse_unified_diff,
+    PendingApproval, PendingRuntimeRequestSummary, ProjectShell, ProviderModel,
+    RUNTIME_MODES, ServerConfigSnapshot, ServerProvider, SubagentSummary, ThreadDetailState,
+    ThreadMessage, ThreadShell, WorkStatusGroup, parse_unified_diff, runtime_mode_label,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,56 +17,67 @@ pub enum ActiveScreen {
     Settings,
 }
 
-/// Outbound UI intents sent to the background async Tokio RPC worker when connected.
+/// Work the UI hands to the background RPC bridge. Every intent maps to one or more real
+/// server calls; nothing here is answered locally while connected.
 #[derive(Debug, Clone)]
 pub enum UiRpcIntent {
-    CreateThread {
+    /// Pair with a server from a pairing URL (or `server + token`), save it and connect.
+    Pair { input: String },
+    /// Create a thread (worktree on a new branch) and start its first run with `text`.
+    LaunchThread {
         project_id: String,
         title: String,
         provider: String,
         model: String,
         runtime_mode: String,
-    },
-    SendMessage {
-        thread_id: String,
+        branch: Option<String>,
+        base_ref: String,
         text: String,
     },
-    RespondApproval {
-        thread_id: String,
-        request_id: String,
-        decision: String,
-    },
-    StopThread {
-        thread_id: String,
-    },
-    ForkThread {
-        source_thread_id: String,
-    },
-    RollbackCheckpoint {
-        thread_id: String,
-        scope_id: String,
-        checkpoint_id: String,
-    },
-    CommitThread {
-        thread_id: String,
-        cwd: String,
-    },
-    TerminalWrite {
-        thread_id: String,
-        data: String,
-    },
-    SearchAcpRegistry {
-        query: String,
-    },
-    InstallAcpAgent {
-        agent_id: String,
-    },
+    CreateProject { title: String, workspace_root: String },
+    /// Keep a live `subscribeThread` for this thread (opened in the UI).
+    WatchThread { thread_id: String },
+    SendMessage { thread_id: String, text: String, active_run_id: Option<String> },
+    RespondApproval { thread_id: String, request_id: String, decision: String },
+    StopThread { thread_id: String, run_id: Option<String> },
+    ForkThread { source_thread_id: String, target_thread_id: String, title: String },
+    RollbackCheckpoint { thread_id: String, scope_id: String, checkpoint_id: String },
+    CommitThread { thread_id: String, worktree_path: String, message: String },
+    SetRuntimeMode { thread_id: String, runtime_mode: String },
+    SetModel { thread_id: String, provider: String, model: String },
+    TerminalOpen { thread_id: String, cwd: String },
+    TerminalWrite { thread_id: String, data: String },
+    SearchAcpRegistry { query: String },
+    InstallAcpAgent { agent_id: String, display_name: String },
+    SetProviderEnabled { instance_id: String, driver: String, enabled: bool },
+    RefreshProviders,
     RunStorageCleanup,
-    ConnectServer {
-        url: String,
-        token: String,
-        is_tailscale: bool,
-    },
+}
+
+/// What the bridge reports back to the window (applied on the UI thread).
+#[derive(Debug, Clone)]
+pub enum UiEvent {
+    /// Connected (or reconnected) to a server; the store now holds live data.
+    Connected { server_url: String, label: String, is_tailscale: bool },
+    /// Connection label changes such as "Menyambung ulang…".
+    ConnectionLabel(String),
+    Notice(String),
+    /// A launched thread got its server id; open it.
+    ThreadLaunched { thread_id: String },
+    /// Raw terminal bytes for the thread's terminal.
+    TerminalOutput { thread_id: String, data: String },
+    TerminalReset { thread_id: String },
+    Usage(String),
+    Storage(String),
+    Log(String),
+}
+
+/// One choosable model: provider instance, model slug and a display label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelChoice {
+    pub provider: String,
+    pub model: String,
+    pub label: String,
 }
 
 /// Complete client UI state for Eggspire Code (Milestone 1 + Milestone 2).
@@ -76,18 +88,27 @@ pub struct AppState {
     pub active_thread_id: Option<String>,
     pub split_thread_id: Option<String>,
     pub active_project_id: Option<String>,
+    /// True once a server is connected: actions go to the server instead of local preview data.
+    pub live: bool,
+    /// Thread screen shows the "new task" form (no thread yet) until the first message is sent.
+    pub drafting_new_task: bool,
+    /// A launch was sent and the server has not answered with the thread id yet.
+    pub launch_pending: bool,
 
     // Main screen
     pub done_today_expanded: bool,
 
-    // Thread / Split composer
+    // Thread / Split composer (mirrors of the text inputs)
     pub main_composer: String,
     pub split_composer: String,
     pub composer_history: Vec<String>,
     pub attached_images: Vec<String>,
     pub selected_model_provider: String,
+    /// Model slug (`claude-sonnet-4-5`, `default`, ...).
     pub selected_model_name: String,
     pub permission_mode: String,
+    /// Branch name for the next new task (empty: derived from the title).
+    pub new_task_branch: String,
 
     // Diff screen
     pub selected_diff_file: Option<String>,
@@ -98,6 +119,7 @@ pub struct AppState {
     pub search_query: String,
     pub terminal_drawer_open: bool,
     pub terminal_buffer: TerminalBuffer,
+    pub terminal_thread_id: Option<String>,
     pub terminal_input: String,
     pub subagents_open: bool,
 
@@ -107,6 +129,8 @@ pub struct AppState {
 
     // Settings / Remote / Usage / Storage / Logs
     pub server_url: String,
+    pub pairing_input: String,
+    pub new_project_path: String,
     pub connection_label: String,
     pub is_tailscale: bool,
     pub usage_summary: String,
@@ -114,14 +138,105 @@ pub struct AppState {
     pub logs: Vec<String>,
     pub status_notice: Option<String>,
 
-    // Optional live RPC dispatch channel
+    /// Live RPC dispatch channel (None in tests and pure preview).
     pub rpc_tx: Option<Sender<UiRpcIntent>>,
+    /// Events from the bridge, drained by the window's refresh loop.
+    pub ui_rx: Option<Receiver<UiEvent>>,
+    /// Last store version the window rendered.
+    pub seen_store_version: u64,
+}
+
+fn demo_model(slug: &str, name: &str) -> ProviderModel {
+    ProviderModel {
+        slug: slug.to_string(),
+        name: name.to_string(),
+        is_custom: false,
+    }
+}
+
+/// `eggspire/<slug-of-title>` (ASCII, at most 40 characters after the prefix).
+pub fn branch_for_title(title: &str) -> String {
+    let mut slug = String::new();
+    for ch in title.to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+        if slug.len() >= 40 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let suffix = &t3_proto::commands::new_id()[..6];
+    if slug.is_empty() {
+        format!("eggspire/task-{suffix}")
+    } else {
+        format!("eggspire/{slug}-{suffix}")
+    }
+}
+
+/// Seconds since the Unix epoch for an RFC 3339 UTC time like `2026-12-11T06:10:00.123Z`.
+fn parse_rfc3339_utc(iso: &str) -> Option<i64> {
+    let b = iso.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[10] != b'T' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hh, mm, ss) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    // Days from civil (Howard Hinnant).
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let mut secs = days * 86_400 + hh * 3600 + mm * 60 + ss;
+    // Offset like +07:00 after the seconds/fraction.
+    if let Some(pos) = iso[19..].find(['+', '-']) {
+        let off = &iso[19 + pos..];
+        let sign = if off.starts_with('-') { -1 } else { 1 };
+        let oh = off.get(1..3)?.parse::<i64>().ok()?;
+        let om = off.get(4..6).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+        secs -= sign * (oh * 3600 + om * 60);
+    }
+    Some(secs)
+}
+
+/// "baru saja", "5 mnt lalu", "3 jam lalu", "2 hari lalu"; other text passes through.
+pub fn relative_time(iso: &str) -> String {
+    let Some(then) = parse_rfc3339_utc(iso) else {
+        return iso.to_string();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(then);
+    let diff = (now - then).max(0);
+    match diff {
+        0..=59 => "baru saja".to_string(),
+        60..=3599 => format!("{} mnt lalu", diff / 60),
+        3600..=86_399 => format!("{} jam lalu", diff / 3600),
+        _ => format!("{} hari lalu", diff / 86_400),
+    }
+}
+
+/// Thread title from the first line of the instruction (at most 60 characters).
+pub fn title_from_text(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("Tugas baru");
+    if line.chars().count() > 60 {
+        let mut t: String = line.chars().take(59).collect();
+        t.push('…');
+        t
+    } else {
+        line.to_string()
+    }
 }
 
 impl AppState {
     pub fn new(store: ClientStateStore, rpc_tx: Option<Sender<UiRpcIntent>>) -> Self {
-        let mut term = TerminalBuffer::new(96, 18);
-        term.feed(b"$ git status -sb\r\n## eggspire/refactor-auth\r\n M src/auth.rs\r\n M src/session.rs\r\n");
         Self {
             theme_mode: ThemeMode::Light,
             store,
@@ -129,36 +244,41 @@ impl AppState {
             active_thread_id: None,
             split_thread_id: None,
             active_project_id: None,
+            live: false,
+            drafting_new_task: false,
+            launch_pending: false,
             done_today_expanded: false,
             main_composer: String::new(),
             split_composer: String::new(),
             composer_history: Vec::new(),
             attached_images: Vec::new(),
             selected_model_provider: "claudeAgent".to_string(),
-            selected_model_name: "Claude Sonnet 4.5".to_string(),
+            selected_model_name: "default".to_string(),
             permission_mode: "approval-required".to_string(),
+            new_task_branch: String::new(),
             selected_diff_file: None,
             selected_checkpoint_id: None,
             search_palette_open: false,
             search_query: String::new(),
             terminal_drawer_open: false,
-            terminal_buffer: term,
+            terminal_buffer: TerminalBuffer::new(96, 18),
+            terminal_thread_id: None,
             terminal_input: String::new(),
             subagents_open: false,
             acp_search_query: String::new(),
             local_acp_command: String::new(),
             server_url: "http://127.0.0.1:3773".to_string(),
-            connection_label: "Lokal · terhubung".to_string(),
+            pairing_input: String::new(),
+            new_project_path: String::new(),
+            connection_label: "Belum terhubung · tempel Pairing URL di Pengaturan".to_string(),
             is_tailscale: false,
-            usage_summary: "Hari ini: 184.200 token · Claude Sonnet 4.5 (72%), Codex (28%)".to_string(),
-            storage_summary: "Database SQLite: 14,8 MB · 3 worktree aktif · 0 lampiran yatim".to_string(),
-            logs: vec![
-                "14:02:11  server terhubung (orchestration v2)".to_string(),
-                "14:02:12  provider bawaan aktif: Claude, Codex, Kiro".to_string(),
-                "14:03:04  subscribeShell snapshot dimuat".to_string(),
-            ],
+            usage_summary: "Belum dimuat".to_string(),
+            storage_summary: "Belum dimuat".to_string(),
+            logs: Vec::new(),
             status_notice: None,
             rpc_tx,
+            ui_rx: None,
+            seen_store_version: 0,
         }
     }
 
@@ -168,9 +288,140 @@ impl AppState {
         }
     }
 
+    fn log(&mut self, line: impl Into<String>) {
+        self.logs.push(line.into());
+        if self.logs.len() > 200 {
+            self.logs.remove(0);
+        }
+    }
+
+    /// Applies one bridge event. Returns true when the window should repaint.
+    pub fn apply_ui_event(&mut self, event: UiEvent) -> bool {
+        match event {
+            UiEvent::Connected { server_url, label, is_tailscale } => {
+                if !self.live {
+                    // Leaving the local preview: drop anything that pointed at demo data.
+                    self.active_thread_id = None;
+                    self.split_thread_id = None;
+                    self.active_project_id = None;
+                    self.terminal_thread_id = None;
+                    self.drafting_new_task = false;
+                    self.active_screen = ActiveScreen::Main;
+                }
+                self.live = true;
+                self.server_url = server_url;
+                self.connection_label = label;
+                self.is_tailscale = is_tailscale;
+                self.status_notice = Some("Terhubung ke server".to_string());
+                if self.active_project_id.is_none() {
+                    self.active_project_id = self.store.projects().first().map(|p| p.id.clone());
+                }
+                self.ensure_model_choice();
+            }
+            UiEvent::ConnectionLabel(label) => self.connection_label = label,
+            UiEvent::Notice(text) => {
+                self.log(text.clone());
+                self.status_notice = Some(text);
+            }
+            UiEvent::ThreadLaunched { thread_id } => {
+                self.launch_pending = false;
+                if thread_id.is_empty() {
+                    return true;
+                }
+                if self.drafting_new_task || self.active_thread_id.is_none() {
+                    self.drafting_new_task = false;
+                    self.open_thread(&thread_id);
+                }
+            }
+            UiEvent::TerminalOutput { thread_id, data } => {
+                if self.terminal_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.terminal_buffer.feed(data.as_bytes());
+                }
+            }
+            UiEvent::TerminalReset { thread_id } => {
+                if self.terminal_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.terminal_buffer.clear();
+                }
+            }
+            UiEvent::Usage(text) => self.usage_summary = text,
+            UiEvent::Storage(text) => self.storage_summary = text,
+            UiEvent::Log(line) => self.log(line),
+        }
+        true
+    }
+
+    /// Models the connected server offers (enabled, installed providers), in provider order.
+    pub fn model_choices(&self) -> Vec<ModelChoice> {
+        let config = self.store.config();
+        let mut out = Vec::new();
+        for p in config.providers.iter().filter(|p| p.enabled && p.installed) {
+            let provider_label = p.display_name.clone().unwrap_or_else(|| p.instance_id.clone());
+            if p.models.is_empty() {
+                out.push(ModelChoice {
+                    provider: p.instance_id.clone(),
+                    model: "default".to_string(),
+                    label: format!("{provider_label} · bawaan"),
+                });
+            }
+            for m in &p.models {
+                out.push(ModelChoice {
+                    provider: p.instance_id.clone(),
+                    model: m.slug.clone(),
+                    label: if m.name.is_empty() { m.slug.clone() } else { m.name.clone() },
+                });
+            }
+        }
+        out
+    }
+
+    /// Display label for a provider + model slug.
+    pub fn model_label(&self, provider: &str, model: &str) -> String {
+        self.model_choices()
+            .into_iter()
+            .find(|c| c.provider == provider && c.model == model)
+            .map(|c| c.label)
+            .unwrap_or_else(|| {
+                if model.is_empty() || model == "default" {
+                    format!("{provider} · bawaan")
+                } else {
+                    model.to_string()
+                }
+            })
+    }
+
+    pub fn selected_model_label(&self) -> String {
+        self.model_label(&self.selected_model_provider, &self.selected_model_name)
+    }
+
+    pub fn permission_label(&self) -> &'static str {
+        runtime_mode_label(&self.permission_mode)
+    }
+
+    /// Keeps the selected model valid for the connected server.
+    pub fn ensure_model_choice(&mut self) {
+        let choices = self.model_choices();
+        if choices.is_empty() {
+            return;
+        }
+        let valid = choices
+            .iter()
+            .any(|c| c.provider == self.selected_model_provider && c.model == self.selected_model_name);
+        if !valid {
+            self.selected_model_provider = choices[0].provider.clone();
+            self.selected_model_name = choices[0].model.clone();
+        }
+    }
+
+    fn thread_is_real(&self, thread_id: &str) -> bool {
+        self.store.thread_shell(thread_id).is_some() || self.store.thread_detail(thread_id).is_some()
+    }
+
     pub fn open_thread(&mut self, thread_id: &str) {
+        self.drafting_new_task = false;
         self.active_thread_id = Some(thread_id.to_string());
         self.active_screen = ActiveScreen::Thread;
+        self.selected_diff_file = None;
+        self.selected_checkpoint_id = None;
         if let Some(detail) = self.store.thread_detail(thread_id) {
             self.selected_diff_file = detail.changed_files.first().map(|f| f.path.clone());
             self.selected_checkpoint_id = detail.checkpoints.last().map(|c| c.checkpoint_id.clone());
@@ -183,17 +434,25 @@ impl AppState {
             if !detail.shell.runtime_mode.is_empty() {
                 self.permission_mode = detail.shell.runtime_mode.clone();
             }
+            if !detail.shell.project_id.is_empty() {
+                self.active_project_id = Some(detail.shell.project_id.clone());
+            }
+        }
+        self.emit(UiRpcIntent::WatchThread {
+            thread_id: thread_id.to_string(),
+        });
+        if self.terminal_drawer_open {
+            self.open_terminal_for_active();
         }
     }
 
     pub fn open_split(&mut self, thread_id: &str) {
         if self.active_thread_id.as_deref() == Some(thread_id) {
-            // Pick another running or available thread for split
             let alt = self
                 .store
                 .threads()
                 .into_iter()
-                .find(|t| t.id != thread_id && !t.archived)
+                .find(|t| t.id != thread_id && !t.is_archived())
                 .map(|t| t.id);
             self.split_thread_id = alt;
         } else {
@@ -201,6 +460,12 @@ impl AppState {
         }
         if self.active_thread_id.is_none() {
             self.active_thread_id = Some(thread_id.to_string());
+        }
+        if let Some(split) = self.split_thread_id.clone() {
+            self.emit(UiRpcIntent::WatchThread { thread_id: split });
+        }
+        if self.split_thread_id.is_none() {
+            self.status_notice = Some("Belum ada thread lain untuk split".to_string());
         }
         self.active_screen = ActiveScreen::Thread;
     }
@@ -212,7 +477,11 @@ impl AppState {
     pub fn open_diff(&mut self) {
         if let Some(tid) = &self.active_thread_id {
             if let Some(detail) = self.store.thread_detail(tid) {
-                if self.selected_diff_file.is_none() {
+                let still_there = self
+                    .selected_diff_file
+                    .as_ref()
+                    .is_some_and(|f| detail.changed_files.iter().any(|c| &c.path == f));
+                if !still_there {
                     self.selected_diff_file = detail.changed_files.first().map(|f| f.path.clone());
                 }
             }
@@ -220,7 +489,21 @@ impl AppState {
         }
     }
 
-    pub fn create_new_thread(&mut self) -> String {
+    /// Starts a new task. Connected: opens the new-task form (the thread is created on the
+    /// server when the first instruction is sent). Preview: creates a local thread.
+    pub fn create_new_thread(&mut self) -> Option<String> {
+        if self.live {
+            self.drafting_new_task = true;
+            self.active_thread_id = None;
+            self.split_thread_id = None;
+            self.new_task_branch.clear();
+            self.active_screen = ActiveScreen::Thread;
+            if self.active_project_id.is_none() {
+                self.active_project_id = self.store.projects().first().map(|p| p.id.clone());
+            }
+            self.ensure_model_choice();
+            return None;
+        }
         let project_id = self
             .active_project_id
             .clone()
@@ -232,42 +515,30 @@ impl AppState {
         let detail = ThreadDetailState {
             shell: ThreadShell {
                 id: id.clone(),
-                project_id: project_id.clone(),
-                title: title.clone(),
+                project_id,
+                title,
                 status: Some("idle".to_string()),
                 runtime_mode: self.permission_mode.clone(),
                 interaction_mode: "default".to_string(),
                 branch: Some(format!("eggspire/task-{count}")),
                 worktree_path: Some(format!("/worktrees/task-{count}")),
-                model_selection: ModelSelection {
-                    provider: self.selected_model_provider.clone(),
-                    model: self.selected_model_name.clone(),
-                    provider_instance_id: None,
-                },
+                model_selection: ModelSelection::new(
+                    &self.selected_model_provider,
+                    &self.selected_model_name,
+                ),
                 updated_at: Some("baru saja".to_string()),
                 ..Default::default()
             },
+            loaded: true,
             ..Default::default()
         };
         self.store.upsert_thread_detail(detail);
-        self.emit(UiRpcIntent::CreateThread {
-            project_id,
-            title,
-            provider: self.selected_model_provider.clone(),
-            model: self.selected_model_name.clone(),
-            runtime_mode: self.permission_mode.clone(),
-        });
         self.open_thread(&id);
-        id
+        Some(id)
     }
 
+    /// Sends the composer text. With no thread yet (new-task form) it launches the thread.
     pub fn send_composer(&mut self, is_split: bool) {
-        let target_id = if is_split {
-            self.split_thread_id.clone()
-        } else {
-            self.active_thread_id.clone()
-        };
-        let Some(tid) = target_id else { return };
         let text = if is_split {
             std::mem::take(&mut self.split_composer)
         } else {
@@ -277,200 +548,489 @@ impl AppState {
         if trimmed.is_empty() {
             return;
         }
+
+        if !is_split && self.drafting_new_task {
+            self.launch_from_draft(trimmed);
+            return;
+        }
+
+        let target_id = if is_split {
+            self.split_thread_id.clone()
+        } else {
+            self.active_thread_id.clone()
+        };
+        let Some(tid) = target_id else { return };
         self.composer_history.push(trimmed.clone());
-        if let Some(mut detail) = self.store.thread_detail(&tid) {
-            detail.messages.push(ThreadMessage {
-                id: t3_proto::commands::new_id(),
-                role: MessageRole::User,
-                text: trimmed.clone(),
-                timestamp: Some("baru saja".to_string()),
-                streaming: false,
+        let detail = self.store.thread_detail(&tid);
+        let active_run_id = detail
+            .as_ref()
+            .and_then(|d| d.active_run_id.clone().or_else(|| d.shell.active_run_id.clone()))
+            .filter(|_| detail.as_ref().is_some_and(|d| d.is_running()));
+
+        if !self.live {
+            if let Some(mut detail) = detail {
+                detail.messages.push(ThreadMessage {
+                    id: t3_proto::commands::new_id(),
+                    role: MessageRole::User,
+                    text: trimmed.clone(),
+                    timestamp: Some("baru saja".to_string()),
+                    streaming: false,
+                });
+                detail.shell.status = Some("running".to_string());
+                self.store.upsert_thread_detail(detail);
+            }
+        } else {
+            self.status_notice = Some(if active_run_id.is_some() {
+                "Pesan diantrikan setelah run yang berjalan".to_string()
+            } else {
+                "Pesan terkirim".to_string()
             });
-            detail.shell.status = Some("running".to_string());
-            self.store.upsert_thread_detail(detail);
         }
         self.emit(UiRpcIntent::SendMessage {
             thread_id: tid,
             text: trimmed,
+            active_run_id,
+        });
+    }
+
+    fn launch_from_draft(&mut self, text: String) {
+        if self.launch_pending {
+            self.main_composer = text;
+            return;
+        }
+        let Some(project_id) = self
+            .active_project_id
+            .clone()
+            .or_else(|| self.store.projects().first().map(|p| p.id.clone()))
+        else {
+            self.main_composer = text;
+            self.status_notice =
+                Some("Tambahkan proyek dulu di Pengaturan (path folder repo di server)".to_string());
+            return;
+        };
+        let title = title_from_text(&text);
+        let branch = if self.new_task_branch.trim().is_empty() {
+            branch_for_title(&title)
+        } else {
+            self.new_task_branch.trim().to_string()
+        };
+        self.composer_history.push(text.clone());
+        self.launch_pending = true;
+        self.status_notice = Some(format!("Membuat worktree {branch} dan memulai agen…"));
+        self.emit(UiRpcIntent::LaunchThread {
+            project_id,
+            title,
+            provider: self.selected_model_provider.clone(),
+            model: self.selected_model_name.clone(),
+            runtime_mode: self.permission_mode.clone(),
+            branch: Some(branch),
+            base_ref: "HEAD".to_string(),
+            text,
         });
     }
 
     pub fn respond_approval(&mut self, thread_id: &str, decision: &str) {
-        if let Some(mut detail) = self.store.thread_detail(thread_id) {
-            if let Some(req) = detail.pending_approval.take() {
-                detail.shell.has_pending_approval = false;
-                let label = match decision {
-                    "accept" => "Diizinkan sekali",
-                    "acceptForSession" => "Selalu diizinkan di sesi ini",
-                    _ => "Ditolak",
-                };
-                detail.messages.push(ThreadMessage {
-                    id: t3_proto::commands::new_id(),
-                    role: MessageRole::System,
-                    text: format!("{label}: {}", req.title),
-                    timestamp: Some("baru saja".to_string()),
-                    streaming: false,
-                });
-                detail.shell.status = if decision == "decline" {
-                    Some("idle".to_string())
-                } else {
-                    Some("running".to_string())
-                };
-                self.store.upsert_thread_detail(detail);
-                self.status_notice = Some(format!("{label} ({})", req.title));
-                self.emit(UiRpcIntent::RespondApproval {
-                    thread_id: thread_id.to_string(),
-                    request_id: req.request_id,
-                    decision: decision.to_string(),
-                });
+        let Some(mut detail) = self.store.thread_detail(thread_id) else {
+            return;
+        };
+        let Some(req) = detail.pending_approval.take() else {
+            return;
+        };
+        if !req.offers(decision) {
+            detail.pending_approval = Some(req);
+            self.status_notice = Some("Agen tidak menawarkan pilihan itu untuk permintaan ini".to_string());
+            return;
+        }
+        detail.shell.pending_runtime_request = None;
+        let label = match decision {
+            "accept" => "Diizinkan sekali",
+            "acceptForSession" => "Selalu diizinkan di sesi ini",
+            "cancel" => "Dibatalkan",
+            _ => "Ditolak",
+        };
+        if !self.live {
+            detail.messages.push(ThreadMessage {
+                id: t3_proto::commands::new_id(),
+                role: MessageRole::System,
+                text: format!("{label}: {}", req.title),
+                timestamp: Some("baru saja".to_string()),
+                streaming: false,
+            });
+            detail.shell.status = if decision == "decline" {
+                Some("idle".to_string())
+            } else {
+                Some("running".to_string())
+            };
+        }
+        self.store.upsert_thread_detail(detail);
+        self.status_notice = Some(format!("{label} ({})", req.title));
+        self.emit(UiRpcIntent::RespondApproval {
+            thread_id: thread_id.to_string(),
+            request_id: req.request_id,
+            decision: decision.to_string(),
+        });
+    }
+
+    /// Approval keys act on the thread that is waiting: the main thread, else the split one.
+    pub fn respond_approval_shortcut(&mut self, decision: &str) {
+        let candidates = [self.active_thread_id.clone(), self.split_thread_id.clone()];
+        for tid in candidates.into_iter().flatten() {
+            if self
+                .store
+                .thread_detail(&tid)
+                .is_some_and(|d| d.pending_approval.is_some())
+            {
+                self.respond_approval(&tid, decision);
+                return;
             }
         }
     }
 
+    /// Reverts the latest turn: restores files to the checkpoint before it.
     pub fn rollback_active_turn(&mut self) {
         let Some(tid) = self.active_thread_id.clone() else {
             return;
         };
-        if let Some(mut detail) = self.store.thread_detail(&tid) {
-            let cp_id = self
-                .selected_checkpoint_id
-                .clone()
-                .or_else(|| detail.checkpoints.last().map(|c| c.checkpoint_id.clone()))
-                .unwrap_or_else(|| "cp-1".to_string());
-            detail.changed_files.clear();
-            detail.diffs.clear();
-            detail.shell.changed_files_count = 0;
-            detail.messages.push(ThreadMessage {
-                id: t3_proto::commands::new_id(),
-                role: MessageRole::System,
-                text: format!("Turn dibatalkan ke checkpoint {cp_id}."),
-                timestamp: Some("baru saja".to_string()),
-                streaming: false,
-            });
-            self.store.upsert_thread_detail(detail);
-            self.status_notice = Some("Turn dibatalkan".to_string());
+        let Some(mut detail) = self.store.thread_detail(&tid) else {
+            return;
+        };
+        if self.live {
+            if detail.is_running() {
+                self.status_notice = Some("Hentikan run dulu sebelum membatalkan turn".to_string());
+                return;
+            }
+            let Some(target) = detail.revert_target().cloned() else {
+                self.status_notice = Some("Belum ada checkpoint untuk dibatalkan".to_string());
+                return;
+            };
+            self.status_notice = Some(format!("Membatalkan ke {}…", target.label));
             self.emit(UiRpcIntent::RollbackCheckpoint {
                 thread_id: tid,
-                scope_id: "workspace".to_string(),
-                checkpoint_id: cp_id,
+                scope_id: target.scope_id,
+                checkpoint_id: target.checkpoint_id,
             });
+            return;
         }
+        let cp_id = detail
+            .revert_target()
+            .map(|c| c.checkpoint_id.clone())
+            .unwrap_or_else(|| "cp-0".to_string());
+        detail.changed_files.clear();
+        detail.diffs.clear();
+        detail.shell.changed_files_count = 0;
+        detail.messages.push(ThreadMessage {
+            id: t3_proto::commands::new_id(),
+            role: MessageRole::System,
+            text: format!("Turn dibatalkan ke checkpoint {cp_id}."),
+            timestamp: Some("baru saja".to_string()),
+            streaming: false,
+        });
+        self.store.upsert_thread_detail(detail);
+        self.status_notice = Some("Turn dibatalkan".to_string());
     }
 
+    /// Accepts the thread's changes: commits its worktree and marks the thread settled.
     pub fn accept_and_commit(&mut self) {
         let Some(tid) = self.active_thread_id.clone() else {
             return;
         };
-        if let Some(mut detail) = self.store.thread_detail(&tid) {
-            let cwd = detail
-                .shell
-                .worktree_path
-                .clone()
-                .unwrap_or_else(|| ".".to_string());
-            detail.shell.status = Some("completed".to_string());
-            detail.shell.settled = true;
-            detail.shell.changed_files_count = 0;
-            detail.messages.push(ThreadMessage {
-                id: t3_proto::commands::new_id(),
-                role: MessageRole::System,
-                text: "Perubahan diterima dan di-commit.".to_string(),
-                timestamp: Some("baru saja".to_string()),
-                streaming: false,
-            });
-            self.store.upsert_thread_detail(detail);
-            self.status_notice = Some("Perubahan diterima dan di-commit".to_string());
-            self.active_screen = ActiveScreen::Main;
+        let Some(mut detail) = self.store.thread_detail(&tid) else {
+            return;
+        };
+        if self.live {
+            if detail.is_running() {
+                self.status_notice = Some("Tunggu run selesai sebelum commit".to_string());
+                return;
+            }
+            let Some(worktree_path) = detail.shell.worktree_path.clone() else {
+                self.status_notice =
+                    Some("Thread ini tidak punya worktree, commit dari folder proyek".to_string());
+                return;
+            };
+            self.status_notice = Some("Meng-commit perubahan…".to_string());
             self.emit(UiRpcIntent::CommitThread {
                 thread_id: tid,
-                cwd,
+                worktree_path,
+                message: detail.shell.title.clone(),
             });
+            self.active_screen = ActiveScreen::Main;
+            return;
         }
+        detail.shell.status = Some("completed".to_string());
+        detail.shell.settled_at = Some("baru saja".to_string());
+        detail.shell.changed_files_count = 0;
+        detail.messages.push(ThreadMessage {
+            id: t3_proto::commands::new_id(),
+            role: MessageRole::System,
+            text: "Perubahan diterima dan di-commit.".to_string(),
+            timestamp: Some("baru saja".to_string()),
+            streaming: false,
+        });
+        self.store.upsert_thread_detail(detail);
+        self.status_notice = Some("Perubahan diterima dan di-commit".to_string());
+        self.active_screen = ActiveScreen::Main;
     }
 
     pub fn fork_active_thread(&mut self) {
         let Some(source_id) = self.active_thread_id.clone() else {
             return;
         };
-        if let Some(mut detail) = self.store.thread_detail(&source_id) {
-            let new_id = format!("fork-{}", t3_proto::commands::new_id());
-            detail.shell.id = new_id.clone();
-            detail.shell.title = format!("{} (fork)", detail.shell.title);
-            detail.shell.status = Some("idle".to_string());
-            self.store.upsert_thread_detail(detail);
-            self.status_notice = Some("Thread di-fork".to_string());
+        let Some(mut detail) = self.store.thread_detail(&source_id) else {
+            return;
+        };
+        let new_id = t3_proto::commands::new_id();
+        let title = format!("{} (fork)", detail.shell.title);
+        if self.live {
+            self.status_notice = Some("Mem-fork thread…".to_string());
             self.emit(UiRpcIntent::ForkThread {
                 source_thread_id: source_id,
+                target_thread_id: new_id.clone(),
+                title,
             });
             self.open_thread(&new_id);
+            return;
         }
+        detail.shell.id = new_id.clone();
+        detail.shell.title = title;
+        detail.shell.status = Some("idle".to_string());
+        self.store.upsert_thread_detail(detail);
+        self.status_notice = Some("Thread di-fork".to_string());
+        self.open_thread(&new_id);
+    }
+
+    pub fn stop_thread(&mut self, thread_id: &str) {
+        let Some(mut detail) = self.store.thread_detail(thread_id) else {
+            return;
+        };
+        let run_id = detail.active_run_id.clone().or_else(|| detail.shell.active_run_id.clone());
+        if !self.live {
+            detail.shell.status = Some("idle".to_string());
+            self.store.upsert_thread_detail(detail);
+        }
+        self.status_notice = Some("Run dihentikan".to_string());
+        self.emit(UiRpcIntent::StopThread {
+            thread_id: thread_id.to_string(),
+            run_id,
+        });
     }
 
     pub fn stop_active_thread(&mut self) {
-        let Some(tid) = self.active_thread_id.clone() else {
-            return;
-        };
-        if let Some(mut detail) = self.store.thread_detail(&tid) {
-            detail.shell.status = Some("idle".to_string());
-            self.store.upsert_thread_detail(detail);
-            self.status_notice = Some("Run dihentikan".to_string());
-            self.emit(UiRpcIntent::StopThread { thread_id: tid });
+        if let Some(tid) = self.active_thread_id.clone() {
+            self.stop_thread(&tid);
         }
     }
 
     pub fn cycle_permission_mode(&mut self) {
-        self.permission_mode = match self.permission_mode.as_str() {
-            "approval-required" => "full-access".to_string(),
-            "full-access" => "read-only".to_string(),
-            _ => "approval-required".to_string(),
-        };
+        let idx = RUNTIME_MODES
+            .iter()
+            .position(|m| *m == self.permission_mode)
+            .map(|i| (i + 1) % RUNTIME_MODES.len())
+            .unwrap_or(0);
+        self.permission_mode = RUNTIME_MODES[idx].to_string();
+        if let Some(tid) = self.active_thread_id.clone().filter(|_| !self.drafting_new_task) {
+            if let Some(mut detail) = self.store.thread_detail(&tid) {
+                detail.shell.runtime_mode = self.permission_mode.clone();
+                self.store.upsert_thread_detail(detail);
+            }
+            self.emit(UiRpcIntent::SetRuntimeMode {
+                thread_id: tid,
+                runtime_mode: self.permission_mode.clone(),
+            });
+        }
+        self.status_notice = Some(format!("Mode izin: {}", self.permission_label()));
     }
 
     pub fn cycle_model(&mut self) {
-        let next = match (
-            self.selected_model_provider.as_str(),
-            self.selected_model_name.as_str(),
-        ) {
-            ("claudeAgent", _) => ("codex", "GPT-5.3 Codex"),
-            ("codex", _) => ("kiro", "Kiro Default"),
-            _ => ("claudeAgent", "Claude Sonnet 4.5"),
+        let choices = self.model_choices();
+        if choices.is_empty() {
+            self.status_notice = Some("Server belum punya provider yang siap".to_string());
+            return;
+        }
+        let idx = choices
+            .iter()
+            .position(|c| c.provider == self.selected_model_provider && c.model == self.selected_model_name)
+            .map(|i| (i + 1) % choices.len())
+            .unwrap_or(0);
+        let next = choices[idx].clone();
+        self.selected_model_provider = next.provider.clone();
+        self.selected_model_name = next.model.clone();
+        if let Some(tid) = self.active_thread_id.clone().filter(|_| !self.drafting_new_task) {
+            if let Some(mut detail) = self.store.thread_detail(&tid) {
+                detail.shell.model_selection = ModelSelection::new(&next.provider, &next.model);
+                self.store.upsert_thread_detail(detail);
+            }
+            self.emit(UiRpcIntent::SetModel {
+                thread_id: tid,
+                provider: next.provider,
+                model: next.model,
+            });
+        }
+        self.status_notice = Some(format!("Model: {}", next.label));
+    }
+
+    pub fn toggle_terminal(&mut self) {
+        self.terminal_drawer_open = !self.terminal_drawer_open;
+        if self.terminal_drawer_open {
+            self.open_terminal_for_active();
+        }
+    }
+
+    fn open_terminal_for_active(&mut self) {
+        let Some(tid) = self.active_thread_id.clone() else {
+            return;
         };
-        self.selected_model_provider = next.0.to_string();
-        self.selected_model_name = next.1.to_string();
+        if self.terminal_thread_id.as_deref() == Some(tid.as_str()) {
+            return;
+        }
+        self.terminal_thread_id = Some(tid.clone());
+        self.terminal_buffer = TerminalBuffer::new(96, 18);
+        let cwd = self
+            .store
+            .thread_detail(&tid)
+            .and_then(|d| d.shell.worktree_path.clone())
+            .or_else(|| {
+                let pid = self.active_project_id.clone()?;
+                self.store
+                    .projects()
+                    .into_iter()
+                    .find(|p| p.id == pid)
+                    .map(|p| p.workspace_root)
+            })
+            .unwrap_or_else(|| ".".to_string());
+        if self.live {
+            self.emit(UiRpcIntent::TerminalOpen { thread_id: tid, cwd });
+        } else {
+            self.terminal_buffer
+                .feed(b"$ git status -sb\r\n## eggspire/fix-ws-refresh\r\n M src/auth/session.rs\r\n");
+        }
     }
 
     pub fn run_terminal_command(&mut self, cmd: &str) {
-        let trimmed = cmd.trim();
+        let trimmed = cmd.trim_end();
         if trimmed.is_empty() {
             return;
         }
-        self.terminal_buffer
-            .feed(format!("$ {trimmed}\r\n").as_bytes());
-        if let Some(tid) = self.active_thread_id.clone() {
+        let Some(tid) = self.terminal_thread_id.clone().or_else(|| self.active_thread_id.clone()) else {
+            return;
+        };
+        if self.live {
             self.emit(UiRpcIntent::TerminalWrite {
                 thread_id: tid,
-                data: format!("{trimmed}\n"),
+                data: format!("{trimmed}\r"),
             });
+        } else {
+            self.terminal_buffer.feed(format!("$ {trimmed}\r\n").as_bytes());
         }
     }
 
     pub fn toggle_acp_agent_install(&mut self, agent_id: &str) {
         let mut agents = self.store.acp_agents();
-        for a in &mut agents {
-            if a.id == agent_id {
-                a.installed = !a.installed;
-                self.status_notice = Some(if a.installed {
-                    format!("{} dipasang dari ACP Registry", a.name)
-                } else {
-                    format!("{} dihapus", a.name)
+        let Some(agent) = agents.iter_mut().find(|a| a.id == agent_id) else {
+            return;
+        };
+        if self.live {
+            if agent.installed {
+                self.status_notice = Some(format!("{} sudah terpasang", agent.name));
+            } else {
+                self.status_notice = Some(format!("Memasang {} dari ACP Registry…", agent.name));
+                self.emit(UiRpcIntent::InstallAcpAgent {
+                    agent_id: agent.id.clone(),
+                    display_name: agent.name.clone(),
                 });
-                if a.installed {
-                    self.emit(UiRpcIntent::InstallAcpAgent {
-                        agent_id: agent_id.to_string(),
-                    });
-                }
             }
+            return;
         }
+        agent.installed = !agent.installed;
+        self.status_notice = Some(if agent.installed {
+            format!("{} dipasang dari ACP Registry", agent.name)
+        } else {
+            format!("{} dihapus", agent.name)
+        });
         self.store.set_acp_agents(agents);
+    }
+
+    pub fn toggle_provider(&mut self, instance_id: &str) {
+        let config = self.store.config();
+        let Some(p) = config.providers.iter().find(|p| p.instance_id == instance_id) else {
+            return;
+        };
+        let enabled = !p.enabled;
+        if self.live {
+            self.status_notice = Some(format!(
+                "{} {}…",
+                if enabled { "Mengaktifkan" } else { "Menonaktifkan" },
+                p.display_name.clone().unwrap_or_else(|| p.instance_id.clone())
+            ));
+            self.emit(UiRpcIntent::SetProviderEnabled {
+                instance_id: p.instance_id.clone(),
+                driver: p.driver.clone(),
+                enabled,
+            });
+        } else {
+            let mut config = config.clone();
+            if let Some(p) = config.providers.iter_mut().find(|p| p.instance_id == instance_id) {
+                p.enabled = enabled;
+            }
+            self.store.set_config(config);
+        }
+    }
+
+    pub fn search_acp(&mut self) {
+        let q = self.acp_search_query.trim().to_string();
+        self.status_notice = Some(if q.is_empty() {
+            "Memuat ACP Registry…".to_string()
+        } else {
+            format!("Mencari \"{q}\" di ACP Registry…")
+        });
+        self.emit(UiRpcIntent::SearchAcpRegistry { query: q });
+    }
+
+    pub fn pair_from_input(&mut self) {
+        let input = self.pairing_input.trim().to_string();
+        if input.is_empty() {
+            self.status_notice = Some("Tempel Pairing URL dari output `t3 serve` dulu".to_string());
+            return;
+        }
+        self.status_notice = Some("Menghubungkan…".to_string());
+        self.emit(UiRpcIntent::Pair { input });
+    }
+
+    pub fn add_project_from_input(&mut self) {
+        let path = self.new_project_path.trim().trim_end_matches('/').to_string();
+        if path.is_empty() {
+            self.status_notice = Some("Isi path folder repo di mesin server".to_string());
+            return;
+        }
+        let title = path.rsplit('/').next().unwrap_or(&path).to_string();
+        self.status_notice = Some(format!("Menambahkan proyek {title}…"));
+        self.emit(UiRpcIntent::CreateProject {
+            title,
+            workspace_root: path,
+        });
+    }
+
+    /// Threads whose titles match the search palette query (all threads when empty).
+    pub fn search_results(&self) -> Vec<ThreadShell> {
+        let q = self.search_query.trim().to_lowercase();
+        let mut threads: Vec<ThreadShell> = self
+            .store
+            .threads()
+            .into_iter()
+            .filter(|t| !t.is_archived())
+            .filter(|t| {
+                q.is_empty()
+                    || t.title.to_lowercase().contains(&q)
+                    || t.branch.as_deref().unwrap_or("").to_lowercase().contains(&q)
+            })
+            .collect();
+        threads.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        threads.truncate(12);
+        threads
+    }
+
+    /// Whether the thread id names a thread the store knows (used before acting on it).
+    pub fn knows_thread(&self, thread_id: &str) -> bool {
+        self.thread_is_real(thread_id)
     }
 
     /// Populate realistic multi-repo, multi-thread workspace data matching all 5 mockups.
@@ -487,7 +1047,7 @@ impl AppState {
                     auth: t3_proto::ProviderAuthStatus { status: "authenticated".to_string(), label: Some("Terhubung · Pro".to_string()), ..Default::default() },
                     message: None,
                     version: Some("1.0.32".to_string()),
-                    models: Vec::new(),
+                    models: vec![demo_model("claude-sonnet-4-5", "Claude Sonnet 4.5"), demo_model("claude-opus-4-1", "Claude Opus 4.1")],
                 },
                 ServerProvider {
                     instance_id: "codex".to_string(),
@@ -499,7 +1059,7 @@ impl AppState {
                     auth: t3_proto::ProviderAuthStatus { status: "authenticated".to_string(), label: Some("Terhubung · Plus".to_string()), ..Default::default() },
                     message: None,
                     version: Some("0.98.0".to_string()),
-                    models: Vec::new(),
+                    models: vec![demo_model("gpt-5.3-codex", "GPT-5.3 Codex")],
                 },
                 ServerProvider {
                     instance_id: "kiro".to_string(),
@@ -550,12 +1110,14 @@ impl AppState {
             title: "eggspire-api".to_string(),
             workspace_root: "/workspace/eggspire-api".to_string(),
             default_model_selection: None,
+            archived_at: None,
         });
         self.store.upsert_project(ProjectShell {
             id: "proj-web".to_string(),
             title: "eggspire-web".to_string(),
             workspace_root: "/workspace/eggspire-web".to_string(),
             default_model_selection: None,
+            archived_at: None,
         });
         self.active_project_id = Some("proj-api".to_string());
 
@@ -597,17 +1159,16 @@ diff --git a/src/routes/ws.rs b/src/routes/ws.rs
                 id: "t-auth".to_string(),
                 project_id: "proj-api".to_string(),
                 title: "Perbaiki refresh token WebSocket".to_string(),
-                status: Some("awaiting_approval".to_string()),
+                status: Some("waiting".to_string()),
                 runtime_mode: "approval-required".to_string(),
                 interaction_mode: "default".to_string(),
                 branch: Some("eggspire/fix-ws-refresh".to_string()),
                 worktree_path: Some("/worktrees/fix-ws-refresh".to_string()),
-                model_selection: ModelSelection {
-                    provider: "claudeAgent".to_string(),
-                    model: "Claude Sonnet 4.5".to_string(),
-                    provider_instance_id: None,
-                },
-                has_pending_approval: true,
+                model_selection: ModelSelection::new("claudeAgent", "claude-sonnet-4-5"),
+                pending_runtime_request: Some(PendingRuntimeRequestSummary {
+                    id: "req-cargo-test".to_string(),
+                    kind: "command".to_string(),
+                }),
                 changed_files_count: changed_files.len(),
                 updated_at: Some("2 mnt lalu".to_string()),
                 ..Default::default()
@@ -634,6 +1195,8 @@ diff --git a/src/routes/ws.rs b/src/routes/ws.rs
                 title: "Jalankan cargo test -p auth".to_string(),
                 command: "cargo test -p auth -- --nocapture".to_string(),
                 detail: Some("Diperlukan untuk verifikasi expiry token sebelum commit.".to_string()),
+                kind: "command".to_string(),
+                options: Vec::new(),
             }),
             changed_files: changed_files.clone(),
             checkpoints: vec![
@@ -660,6 +1223,7 @@ diff --git a/src/routes/ws.rs b/src/routes/ws.rs
                 status: "selesai".to_string(),
                 model: "Claude Haiku 4.5".to_string(),
             }],
+            ..Default::default()
         });
 
         // 2. Thread ready for review ("Siap direview")
@@ -678,16 +1242,12 @@ diff --git a/src/ui/shortcuts.rs b/src/ui/shortcuts.rs
                 id: "t-shortcuts".to_string(),
                 project_id: "proj-web".to_string(),
                 title: "Rapikan shortcut keyboard Ctrl K".to_string(),
-                status: Some("ready".to_string()),
+                status: Some("completed".to_string()),
                 runtime_mode: "approval-required".to_string(),
                 interaction_mode: "default".to_string(),
                 branch: Some("eggspire/shortcuts".to_string()),
                 worktree_path: Some("/worktrees/shortcuts".to_string()),
-                model_selection: ModelSelection {
-                    provider: "codex".to_string(),
-                    model: "GPT-5.3 Codex".to_string(),
-                    provider_instance_id: None,
-                },
+                model_selection: ModelSelection::new("codex", "gpt-5.3-codex"),
                 changed_files_count: 1,
                 updated_at: Some("11 mnt lalu".to_string()),
                 ..Default::default()
@@ -715,6 +1275,7 @@ diff --git a/src/ui/shortcuts.rs b/src/ui/shortcuts.rs
             diffs: review_diffs,
             diff_summary: Some("Menyamakan shortcut pencarian ke Ctrl K dan tambah shortcut N.".to_string()),
             subagents: Vec::new(),
+            ..Default::default()
         });
 
         // 3. Running thread ("Sedang berjalan")
@@ -728,11 +1289,7 @@ diff --git a/src/ui/shortcuts.rs b/src/ui/shortcuts.rs
                 interaction_mode: "default".to_string(),
                 branch: Some("eggspire/sqlite-index".to_string()),
                 worktree_path: Some("/worktrees/sqlite-index".to_string()),
-                model_selection: ModelSelection {
-                    provider: "claudeAgent".to_string(),
-                    model: "Claude Sonnet 4.5".to_string(),
-                    provider_instance_id: None,
-                },
+                model_selection: ModelSelection::new("claudeAgent", "claude-sonnet-4-5"),
                 updated_at: Some("sedang berjalan".to_string()),
                 ..Default::default()
             },
@@ -757,12 +1314,8 @@ diff --git a/src/ui/shortcuts.rs b/src/ui/shortcuts.rs
                 interaction_mode: "default".to_string(),
                 branch: Some("eggspire/thin-server".to_string()),
                 worktree_path: None,
-                model_selection: ModelSelection {
-                    provider: "codex".to_string(),
-                    model: "GPT-5.3 Codex".to_string(),
-                    provider_instance_id: None,
-                },
-                settled: true,
+                model_selection: ModelSelection::new("codex", "gpt-5.3-codex"),
+                settled_at: Some("2026-12-11T06:10:00Z".to_string()),
                 updated_at: Some("1 jam lalu".to_string()),
                 ..Default::default()
             },
@@ -786,5 +1339,76 @@ diff --git a/src/ui/shortcuts.rs b/src/ui/shortcuts.rs
             self.store.threads_by_group(WorkStatusGroup::Running),
             self.store.threads_by_group(WorkStatusGroup::Done),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_times() {
+        assert_eq!(parse_rfc3339_utc("1970-01-02T00:00:00Z"), Some(86_400));
+        assert_eq!(parse_rfc3339_utc("2026-12-11T13:00:00+07:00"), parse_rfc3339_utc("2026-12-11T06:00:00.250Z"));
+        assert_eq!(relative_time("kemarin"), "kemarin");
+    }
+
+    #[test]
+    fn branch_and_title_helpers() {
+        let b = branch_for_title("Perbaiki refresh token WebSocket!");
+        assert!(b.starts_with("eggspire/perbaiki-refresh-token-websocket-"), "{b}");
+        assert_eq!(title_from_text("\n  Tambah tes login \nlalu jalankan"), "Tambah tes login");
+    }
+
+    #[test]
+    fn live_mode_sends_intents_instead_of_local_changes() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut state = AppState::new(ClientStateStore::new(), Some(tx));
+        state.seed_realistic_workspace();
+        state.live = true;
+        state.open_thread("t-auth");
+        let before = state.store.thread_detail("t-auth").unwrap().messages.len();
+        state.main_composer = "lanjutkan".to_string();
+        state.send_composer(false);
+        assert_eq!(state.store.thread_detail("t-auth").unwrap().messages.len(), before);
+        state.respond_approval("t-auth", "accept");
+        state.cycle_permission_mode();
+        let intents: Vec<UiRpcIntent> = rx.try_iter().collect();
+        assert!(intents.iter().any(|i| matches!(i, UiRpcIntent::WatchThread { thread_id } if thread_id == "t-auth")));
+        assert!(intents.iter().any(|i| matches!(i, UiRpcIntent::SendMessage { text, .. } if text == "lanjutkan")));
+        assert!(intents.iter().any(|i| matches!(i, UiRpcIntent::RespondApproval { request_id, decision, .. } if request_id == "req-cargo-test" && decision == "accept")));
+        assert!(intents.iter().any(|i| matches!(i, UiRpcIntent::SetRuntimeMode { runtime_mode, .. } if runtime_mode == "auto-accept-edits")));
+
+        // New task in live mode: form first, launch on send.
+        assert!(state.create_new_thread().is_none());
+        assert!(state.drafting_new_task);
+        state.main_composer = "Tambah tes untuk parser token".to_string();
+        state.send_composer(false);
+        let intents: Vec<UiRpcIntent> = rx.try_iter().collect();
+        let launch = intents.iter().find_map(|i| match i {
+            UiRpcIntent::LaunchThread { title, branch, provider, .. } => Some((title.clone(), branch.clone(), provider.clone())),
+            _ => None,
+        });
+        let (title, branch, provider) = launch.expect("launch intent");
+        assert_eq!(title, "Tambah tes untuk parser token");
+        assert!(branch.unwrap().starts_with("eggspire/tambah-tes-untuk-parser-token-"));
+        assert_eq!(provider, "claudeAgent");
+        assert!(state.launch_pending);
+        state.apply_ui_event(UiEvent::ThreadLaunched { thread_id: "t-sqlite".into() });
+        assert_eq!(state.active_thread_id.as_deref(), Some("t-sqlite"));
+        assert!(!state.drafting_new_task);
+    }
+
+    #[test]
+    fn model_choices_come_from_server_providers() {
+        let mut state = AppState::new(ClientStateStore::new(), None);
+        state.seed_realistic_workspace();
+        let choices = state.model_choices();
+        assert!(choices.iter().any(|c| c.provider == "codex" && c.model == "gpt-5.3-codex"));
+        // Kiro is not installed in the seed, so it is not offered.
+        assert!(!choices.iter().any(|c| c.provider == "kiro"));
+        state.selected_model_provider = "nope".into();
+        state.ensure_model_choice();
+        assert_eq!(state.selected_model_provider, choices[0].provider);
     }
 }

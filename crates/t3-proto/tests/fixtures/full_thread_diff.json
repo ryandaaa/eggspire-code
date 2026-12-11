@@ -1,0 +1,6 @@
+{
+ "fromTurnCount": 0,
+ "toTurnCount": 1,
+ "threadId": "thread:project:77ddc3f1-342c-4141-aa78-a62fb0931a35:411fe813-4fe4-45b5-a7a2-0aa91fa0115a",
+ "diff": "diff --git a/eggspire-1.txt b/eggspire-1.txt\nnew file mode 100644\nindex 0000000..c0556f2\n--- /dev/null\n+++ b/eggspire-1.txt\n@@ -0,0 +1,3 @@\n+catatan dari agen\n+baris dua\n+--- bukan header\n\\ No newline at end of file\ndiff --git a/README.md b/README.md\nindex 1111111..2222222 100644\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,2 @@\n # demo\n-lama\n+baru\n"
+}

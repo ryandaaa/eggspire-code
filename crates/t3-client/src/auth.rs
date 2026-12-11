@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
 use t3_proto::{AccessTokenResult, EnvironmentDescriptor, WebSocketTicketResult};
@@ -156,7 +155,41 @@ pub async fn fetch_environment_descriptor(
         .context("invalid environment descriptor JSON")
 }
 
-/// Exchange a one-time pairing credential (from `t3 pair` or pairing URL) for a bearer access token.
+/// What the user pasted to pair: a pairing URL (`http://host:3773/pair#token=...`) or a bare token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingInput {
+    /// Server origin, when the input was a URL.
+    pub server_url: Option<String>,
+    pub token: String,
+}
+
+/// Parse the pairing URL or token that `t3 serve` / `t3 pair` prints.
+pub fn parse_pairing_input(input: &str) -> Result<PairingInput> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err(anyhow!("pairing token is empty"));
+    }
+    if input.contains("://") {
+        let url = Url::parse(input).context("invalid pairing URL")?;
+        let from_fragment = url.fragment().and_then(|f| {
+            f.split('&')
+                .find_map(|kv| kv.strip_prefix("token=").map(str::to_string))
+        });
+        let from_query = url
+            .query_pairs()
+            .find(|(k, _)| k == "token")
+            .map(|(_, v)| v.into_owned());
+        let token = from_fragment
+            .or(from_query)
+            .ok_or_else(|| anyhow!("pairing URL has no token"))?;
+        let origin = url.origin().ascii_serialization();
+        return Ok(PairingInput { server_url: Some(origin), token });
+    }
+    Ok(PairingInput { server_url: None, token: input.to_string() })
+}
+
+/// Exchange a one-time pairing credential (from `t3 serve`, `t3 pair` or a pairing URL)
+/// for a bearer access token. The endpoint takes a form-encoded OAuth token exchange.
 pub async fn exchange_pairing_credential(
     http: &reqwest::Client,
     server_url: &str,
@@ -165,17 +198,24 @@ pub async fn exchange_pairing_credential(
 ) -> Result<AccessTokenResult> {
     let base = normalize_http_base(server_url)?;
     let url = base.join("/oauth/token")?;
-    let body = json!({
-        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
-        "subject_token": credential,
-        "subject_token_type": "urn:t3:params:oauth:token-type:pairing-token",
-        "client_label": client_label,
-        "client_device_type": "desktop",
-        "client_os": std::env::consts::OS,
-    });
+    let form = [
+        ("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"),
+        ("subject_token", credential),
+        (
+            "subject_token_type",
+            "urn:t3:params:oauth:token-type:environment-bootstrap",
+        ),
+        (
+            "requested_token_type",
+            "urn:ietf:params:oauth:token-type:access_token",
+        ),
+        ("client_label", client_label),
+        ("client_device_type", "desktop"),
+        ("client_os", std::env::consts::OS),
+    ];
     let resp = http
         .post(url)
-        .json(&body)
+        .form(&form)
         .send()
         .await
         .context("pairing token exchange failed")?;
@@ -187,6 +227,31 @@ pub async fn exchange_pairing_credential(
     resp.json::<AccessTokenResult>()
         .await
         .context("invalid token response JSON")
+}
+
+/// Pair with a server and return a connection ready to save.
+/// `server_url` may be empty when `pairing` is a full pairing URL.
+pub async fn pair_with_server(server_url: &str, pairing: &str, client_label: &str) -> Result<SavedConnection> {
+    let parsed = parse_pairing_input(pairing)?;
+    let server = match (&parsed.server_url, server_url.trim()) {
+        (_, s) if !s.is_empty() => normalize_http_base(s)?.origin().ascii_serialization(),
+        (Some(s), _) => s.clone(),
+        (None, _) => return Err(anyhow!("server address is missing")),
+    };
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?;
+    let desc = fetch_environment_descriptor(&http, &server).await?;
+    let token = exchange_pairing_credential(&http, &server, &parsed.token, client_label).await?;
+    let host = Url::parse(&server).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+    Ok(SavedConnection {
+        id: desc.environment_id.clone(),
+        label: if desc.label.trim().is_empty() { host.clone() } else { desc.label.clone() },
+        server_url: server,
+        bearer_token: token.access_token,
+        environment_id: Some(desc.environment_id),
+        is_tailscale: host.ends_with(".ts.net") || host.starts_with("100."),
+    })
 }
 
 /// Mint a short-lived WebSocket RPC ticket using a bearer access token.
@@ -234,6 +299,17 @@ pub fn build_websocket_url(server_url: &str, ws_ticket: &str) -> Result<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_pairing_url_and_bare_token() {
+        let p = parse_pairing_input("http://127.0.0.1:17777/pair#token=ABC123").unwrap();
+        assert_eq!(p.server_url.as_deref(), Some("http://127.0.0.1:17777"));
+        assert_eq!(p.token, "ABC123");
+        let p = parse_pairing_input("  XYZ  ").unwrap();
+        assert_eq!(p.server_url, None);
+        assert_eq!(p.token, "XYZ");
+        assert!(parse_pairing_input("https://box.ts.net/pair").is_err());
+    }
 
     #[test]
     fn builds_ws_url_with_ticket_and_protocol_v2() {

@@ -12,10 +12,10 @@ use t3_ui::{ActiveScreen, AppState, EggspireApp, ThemeMode};
 
 fn mount_app(cx: &mut TestAppContext) -> (&mut VisualTestContext, gpui_kit::Entity<EggspireApp>) {
     cx.update(|cx| gpui_kit::init(cx));
-    let (view, window_cx) = cx.add_window_view(|_window, cx| {
+    let (view, window_cx) = cx.add_window_view(|window, cx| {
         let mut state = AppState::new(ClientStateStore::new(), None);
         state.seed_realistic_workspace();
-        EggspireApp::new(state, cx)
+        EggspireApp::new(state, window, cx)
     });
     (window_cx, view)
 }
@@ -131,4 +131,125 @@ async fn ui_e2e_keyboard_shortcuts_and_search_palette(cx: &mut TestAppContext) {
         window.press("escape", app);
         assert_eq!(view.read(app).state.active_screen, ActiveScreen::Thread);
     });
+}
+
+/// Connected mode: a thread from the server, a fake bridge channel. Typing into the real
+/// composer and pressing Enter sends `message.dispatch`; the approval buttons answer the
+/// server's request; the new-task form launches a thread on its own branch.
+#[gpui_kit::test]
+async fn ui_e2e_live_composer_approval_and_new_task(cx: &mut TestAppContext) {
+    use t3_proto::{ApprovalOption, ModelSelection, PendingApproval, ProjectShell, ThreadDetailState, ThreadShell};
+    use t3_ui::UiRpcIntent;
+
+    cx.update(|cx| gpui_kit::init(cx));
+    let (tx, rx) = std::sync::mpsc::channel::<UiRpcIntent>();
+    let store = ClientStateStore::new();
+    store.upsert_project(ProjectShell {
+        id: "project:repo".to_string(),
+        title: "repo".to_string(),
+        workspace_root: "/srv/repo".to_string(),
+        ..Default::default()
+    });
+    let tid = "thread:project:repo:abc".to_string();
+    store.upsert_thread_detail(ThreadDetailState {
+        shell: ThreadShell {
+            id: tid.clone(),
+            project_id: "project:repo".to_string(),
+            title: "Perbaiki login".to_string(),
+            status: Some("waiting".to_string()),
+            runtime_mode: "approval-required".to_string(),
+            interaction_mode: "default".to_string(),
+            branch: Some("eggspire/login".to_string()),
+            worktree_path: Some("/srv/repo/.t3/worktrees/login".to_string()),
+            model_selection: ModelSelection::new("kiro", "default"),
+            ..Default::default()
+        },
+        pending_approval: Some(PendingApproval {
+            request_id: "req-1".to_string(),
+            title: "Write src/login.rs".to_string(),
+            kind: "file-change".to_string(),
+            thread_id: tid.clone(),
+            command: String::new(),
+            detail: None,
+            options: vec![
+                ApprovalOption { decision: "accept".to_string(), label: "Izinkan".to_string() },
+                ApprovalOption { decision: "decline".to_string(), label: "Tolak".to_string() },
+            ],
+        }),
+        loaded: true,
+        ..Default::default()
+    });
+
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let mut state = AppState::new(store.clone(), Some(tx));
+        state.live = true;
+        EggspireApp::new(state, window, cx)
+    });
+
+    // Open the thread and type into the composer.
+    vcx.update(|window, app| {
+        window.render_frame(app);
+        window.click(gpui_kit::SharedString::from(format!("thread-row-{tid}")), app);
+        window.render_frame(app);
+        assert_eq!(view.read(app).state.active_thread_id.as_deref(), Some(tid.as_str()));
+    });
+    let drained: Vec<_> = rx.try_iter().collect();
+    assert!(drained.iter().any(|i| matches!(i, UiRpcIntent::WatchThread { thread_id } if thread_id == &tid)));
+
+    vcx.update(|window, app| {
+        view.update(app, |this, cx| this.main_input.update(cx, |s, cx| s.focus(window, cx)));
+        window.render_frame(app);
+        window.input("tolong cek tesnya juga", app);
+        window.render_frame(app);
+    });
+    vcx.update(|window, app| {
+        let typed = view.read(app).main_input.read(app).value().to_string();
+        assert_eq!(typed, "tolong cek tesnya juga", "textarea value");
+        assert_eq!(view.read(app).state.main_composer, "tolong cek tesnya juga");
+        window.press("enter", app);
+        window.render_frame(app);
+    });
+    vcx.update(|_window, app| {
+        assert!(view.read(app).state.main_composer.is_empty());
+        assert!(view.read(app).main_input.read(app).value().is_empty(), "composer cleared");
+    });
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert!(
+        sent.iter().any(|i| matches!(i, UiRpcIntent::SendMessage { thread_id, text, .. }
+            if thread_id == &tid && text == "tolong cek tesnya juga")),
+        "{sent:?}"
+    );
+
+    // Allow answers the server's request; nothing local is faked.
+    vcx.update(|window, app| {
+        window.render_frame(app);
+        window.click("btn-allow-main", app);
+        window.render_frame(app);
+    });
+    let answered: Vec<_> = rx.try_iter().collect();
+    assert!(answered.iter().any(|i| matches!(i, UiRpcIntent::RespondApproval { request_id, decision, .. }
+        if request_id == "req-1" && decision == "accept")), "{answered:?}");
+
+    // New task: the form opens, the first message launches the thread on a branch.
+    vcx.update(|window, app| {
+        window.click("btn-back-main", app);
+        window.render_frame(app);
+        window.click("btn-new-thread", app);
+        window.render_frame(app);
+        assert!(view.read(app).state.drafting_new_task);
+        assert!(window.try_find("input-branch").is_some());
+        view.update(app, |this, cx| this.main_input.update(cx, |s, cx| s.focus(window, cx)));
+        window.input("tambah halaman profil", app);
+    });
+    vcx.update(|window, app| {
+        window.press("enter", app);
+        window.render_frame(app);
+    });
+    vcx.update(|_window, app| {
+        assert!(view.read(app).state.launch_pending);
+    });
+    let launched: Vec<_> = rx.try_iter().collect();
+    assert!(launched.iter().any(|i| matches!(i, UiRpcIntent::LaunchThread { project_id, text, branch: Some(b), provider, .. }
+        if project_id == "project:repo" && text == "tambah halaman profil" && b.starts_with("eggspire/") && provider == "kiro")),
+        "{launched:?}");
 }

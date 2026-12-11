@@ -20,6 +20,7 @@ pub enum ClientRpcFrame {
         request_id: String,
     },
     Ping,
+    Pong,
     Eof,
 }
 

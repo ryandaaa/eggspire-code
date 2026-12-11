@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use t3_proto::{
-    ClientRpcFrame, EnvironmentDescriptor, ModelSelection, ServerConfigSnapshot, ServerProbeResult,
+    ClientRpcFrame, EnvironmentDescriptor, ServerConfigSnapshot, ServerProbeResult,
     ServerRpcFrame, methods,
 };
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
@@ -296,8 +296,31 @@ impl T3RpcClient {
         self.call_raw(methods::SERVER_GET_SETTINGS.tag, json!({})).await
     }
 
+    /// `server.updateSettings` takes `{ patch, providerInstanceMutation? }`.
     pub async fn update_settings(&self, patch: Value) -> Result<Value> {
-        self.call_raw(methods::SERVER_UPDATE_SETTINGS.tag, patch).await
+        self.call_raw(methods::SERVER_UPDATE_SETTINGS.tag, json!({ "patch": patch }))
+            .await
+    }
+
+    /// Create, update or delete one provider instance (`providerInstanceMutation`).
+    pub async fn mutate_provider_instance(&self, mutation: Value) -> Result<Value> {
+        self.call_raw(
+            methods::SERVER_UPDATE_SETTINGS.tag,
+            json!({ "patch": {}, "providerInstanceMutation": mutation }),
+        )
+        .await
+    }
+
+    /// Turn a built-in provider instance (e.g. `kiro`) on or off, then refresh providers.
+    pub async fn set_provider_enabled(&self, instance_id: &str, driver: &str, enabled: bool) -> Result<()> {
+        self.mutate_provider_instance(json!({
+            "operation": "upsert",
+            "instanceId": instance_id,
+            "instance": { "driver": driver, "enabled": enabled },
+        }))
+        .await?;
+        self.refresh_providers().await?;
+        Ok(())
     }
 
     pub async fn subscribe_shell(&self) -> Result<RpcStream> {
@@ -420,12 +443,33 @@ impl T3RpcClient {
         .await
     }
 
-    pub async fn list_acp_registry_providers(&self, instance_id: &str) -> Result<Value> {
+    pub async fn list_acp_registry_providers(&self, instance_id: &str, project_id: &str) -> Result<Value> {
         self.call_raw(
             methods::SERVER_LIST_ACP_REGISTRY_PROVIDERS.tag,
-            json!({ "instanceId": instance_id }),
+            json!({ "instanceId": instance_id, "projectId": project_id }),
         )
         .await
+    }
+
+    /// Install an agent from the ACP Registry: download it (`server.prepareAcpRegistryAgent`),
+    /// then add an `acpRegistry` provider instance for it. Returns the new instance id.
+    pub async fn install_acp_agent(&self, agent_id: &str, display_name: &str) -> Result<String> {
+        self.call_raw("server.prepareAcpRegistryAgent", json!({ "agentId": agent_id }))
+            .await?;
+        let instance_id = acp_instance_id(agent_id);
+        self.mutate_provider_instance(json!({
+            "operation": "create",
+            "instanceId": instance_id,
+            "instance": {
+                "driver": "acpRegistry",
+                "enabled": true,
+                "displayName": display_name,
+                "config": { "agentId": agent_id, "distribution": "auto" },
+            },
+        }))
+        .await?;
+        self.refresh_providers().await?;
+        Ok(instance_id)
     }
 
     pub async fn set_acp_registry_provider(&self, payload: Value) -> Result<Value> {
@@ -433,10 +477,15 @@ impl T3RpcClient {
             .await
     }
 
-    pub async fn disable_acp_registry_provider(&self, provider_id: &str) -> Result<Value> {
+    pub async fn disable_acp_registry_provider(
+        &self,
+        instance_id: &str,
+        project_id: &str,
+        provider_id: &str,
+    ) -> Result<Value> {
         self.call_raw(
             methods::SERVER_DISABLE_ACP_REGISTRY_PROVIDER.tag,
-            json!({ "id": provider_id }),
+            json!({ "instanceId": instance_id, "projectId": project_id, "providerId": provider_id }),
         )
         .await
     }
@@ -457,6 +506,30 @@ impl T3RpcClient {
                 "cwd": cwd,
                 "cols": cols,
                 "rows": rows,
+            }),
+        )
+        .await
+    }
+
+    /// Attaches to a terminal session (opening it when needed) and streams its events:
+    /// `started` (with `snapshot.history`), `output` (`data`), `exited`, `closed`, `error`.
+    pub async fn terminal_attach(
+        &self,
+        thread_id: &str,
+        terminal_id: &str,
+        cwd: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<RpcStream> {
+        self.subscribe_raw(
+            methods::TERMINAL_ATTACH.tag,
+            json!({
+                "threadId": thread_id,
+                "terminalId": terminal_id,
+                "cwd": cwd,
+                "cols": cols,
+                "rows": rows,
+                "resume": true,
             }),
         )
         .await
@@ -541,29 +614,107 @@ impl T3RpcClient {
         }
     }
 
-    pub async fn create_thread_with_worktree(
-        &self,
-        project_id: &str,
-        title: &str,
-        model: &ModelSelection,
-        runtime_mode: &str,
-        branch: Option<&str>,
-        worktree_path: Option<&str>,
-    ) -> Result<String> {
-        let thread_id = t3_proto::commands::new_id();
-        let cmd = t3_proto::commands::thread_create(
-            &thread_id,
-            project_id,
-            title,
-            model,
-            runtime_mode,
-            "default",
-            branch,
-            worktree_path,
-        );
-        self.dispatch_command(cmd).await?;
-        Ok(thread_id)
+    /// `orchestration.launchThread`: create a thread (with its worktree) and start its first run.
+    /// Returns the server's thread id.
+    pub async fn launch_thread(&self, payload: Value) -> Result<String> {
+        let res = self.call_raw("orchestration.launchThread", payload).await?;
+        res.get("threadId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| anyhow!("launchThread returned no threadId"))
     }
+
+    /// Register a folder on the server's machine as a project; returns the project id.
+    pub async fn create_project(&self, title: &str, workspace_root: &str) -> Result<String> {
+        let project_id = t3_proto::commands::new_id();
+        self.projects_mutate(t3_proto::commands::project_create(&project_id, title, workspace_root))
+            .await?;
+        Ok(project_id)
+    }
+
+    /// Full diff of a thread up to `to_turn_count`; empty text when there is nothing to show
+    /// (for example right after a rollback).
+    pub async fn full_thread_diff_text(&self, thread_id: &str, to_turn_count: u64) -> Result<String> {
+        if to_turn_count == 0 {
+            return Ok(String::new());
+        }
+        match self.get_full_thread_diff(thread_id, to_turn_count).await {
+            Ok(v) => Ok(v.get("diff").and_then(Value::as_str).unwrap_or_default().to_string()),
+            Err(err) if err.to_string().contains("CheckpointTurnRange") => Ok(String::new()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Commit everything in a thread's worktree (`git.runStackedAction`, action `commit`).
+    /// Waits for the action to finish and returns its last event.
+    pub async fn commit_worktree(&self, thread_id: &str, worktree_path: &str, message: &str) -> Result<Value> {
+        let mut stream = self
+            .git_run_stacked_action(json!({
+                "actionId": t3_proto::commands::new_id(),
+                "cwd": worktree_path,
+                "action": "commit",
+                "commitMessage": message,
+                "threadId": thread_id,
+            }))
+            .await?;
+        let mut last = Value::Null;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(120), stream.next()).await {
+                Err(_) => return Err(anyhow!("commit timed out")),
+                Ok(None) => break,
+                Ok(Some(Err(e))) => return Err(anyhow!("commit failed: {e}")),
+                Ok(Some(Ok(ev))) => {
+                    let kind = ev.get("kind").or_else(|| ev.get("type")).and_then(Value::as_str).unwrap_or("");
+                    if kind == "action_failed" {
+                        let msg = ev.get("message").and_then(Value::as_str).unwrap_or("git action failed");
+                        return Err(anyhow!("{msg}"));
+                    }
+                    let done = kind == "action_finished";
+                    last = ev;
+                    if done {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(last)
+    }
+
+    /// Wait until the socket is connected (or `timeout` passes).
+    pub async fn wait_connected(&self, timeout: Duration) -> bool {
+        let mut rx = self.connection_state();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if matches!(*rx.borrow(), ConnectionState::Connected { .. }) {
+                return true;
+            }
+            match tokio::time::timeout_at(deadline, rx.changed()).await {
+                Ok(Ok(())) => continue,
+                _ => return false,
+            }
+        }
+    }
+
+    /// Keep the socket up: whenever it drops, reconnect with backoff (forever).
+    /// Streams fail with an error on a drop; their owners resubscribe once connected again.
+    pub fn spawn_auto_reconnect(&self) {
+        let client = self.clone();
+        tokio::spawn(async move {
+            let mut rx = client.connection_state();
+            loop {
+                if rx.changed().await.is_err() {
+                    return;
+                }
+                if *rx.borrow() == ConnectionState::Disconnected {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    while client.reconnect_with_backoff(8).await.is_err() {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                }
+            }
+        });
+    }
+
 }
 
 async fn handle_inbound_frame(
@@ -598,9 +749,26 @@ async fn handle_inbound_frame(
                 }
             }
         }
-        ServerRpcFrame::Pong | ServerRpcFrame::Ping | ServerRpcFrame::Unknown => {}
+        // The server pings idle sockets and closes them when no Pong comes back.
+        ServerRpcFrame::Ping => {
+            let _ = out_tx.send(ClientRpcFrame::Pong);
+        }
+        ServerRpcFrame::Pong | ServerRpcFrame::Unknown => {}
         ServerRpcFrame::Defect { defect } => {
             warn!("server RPC defect: {defect}");
         }
     }
+}
+
+/// Provider instance ids allow `[a-zA-Z][a-zA-Z0-9_-]*`, at most 64 characters.
+pub fn acp_instance_id(agent_id: &str) -> String {
+    let mut id: String = agent_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    if !id.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        id.insert_str(0, "acp-");
+    }
+    id.truncate(64);
+    id
 }
