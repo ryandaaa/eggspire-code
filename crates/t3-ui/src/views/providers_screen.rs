@@ -7,32 +7,26 @@ use crate::views::kit::{block_title, body, btn_outline, btn_solid, card, header,
 use gpui_kit::component::input::Input;
 use gpui_kit::{
     AnyElement, Context, Div, FontWeight, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt, div, px,
+    StatefulInteractiveElement, Styled, TestSupportExt, div, img, px, svg,
 };
 
-/// Stand-in for the agent's logo: its first letter on a soft tile.
-fn logo_tile(theme: &EggspireTheme, name: &str) -> Div {
-    div()
-        .size(px(32.0))
-        .flex_shrink_0()
-        .rounded(px(8.0))
-        .bg(theme.tile_bg)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(13.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.text_secondary)
-        .child(name.chars().next().unwrap_or('A').to_uppercase().to_string())
+/// The agent's real logo, or an empty slot of the same size when it has none.
+fn logo(theme: &EggspireTheme, id: &str) -> AnyElement {
+    let slot = div().size(px(32.0)).flex_shrink_0().flex().items_center().justify_center();
+    match crate::assets::agent_logo(id) {
+        Some((path, true)) => slot.child(svg().path(path).size(px(24.0)).text_color(theme.text)).into_any_element(),
+        Some((path, false)) => slot.child(img(path).size(px(24.0))).into_any_element(),
+        None => slot.into_any_element(),
+    }
 }
 
-fn prov_row(theme: &EggspireTheme, name: String, detail: String, action: AnyElement) -> Div {
+fn prov_row(theme: &EggspireTheme, id: &str, name: String, detail: String, action: AnyElement) -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(16.0))
         .py(px(14.0))
-        .child(logo_tile(theme, &name))
+        .child(logo(theme, id))
         .child(
             div()
                 .flex_1()
@@ -82,7 +76,7 @@ pub fn render_providers_screen(
         }))
         .test_support()
         .into_any_element();
-        builtin = builtin.child(prov_row(theme, name, detail, btn));
+        builtin = builtin.child(prov_row(theme, &prov.driver, name, detail, btn));
     }
 
     let search = div()
@@ -129,7 +123,7 @@ pub fn render_providers_screen(
         let detail = agent.description.clone().unwrap_or_else(|| {
             if agent.installed { "Terpasang".to_string() } else { "Tersedia".to_string() }
         });
-        registry = registry.child(prov_row(theme, agent.name.clone(), detail, btn));
+        registry = registry.child(prov_row(theme, &agent.id, agent.name.clone(), detail, btn));
     }
 
     let content = body("providers-body").child(

@@ -30,6 +30,35 @@ pub fn icon(name: &str) -> SharedString {
     format!("eggspire/{name}.svg").into()
 }
 
+/// Brand logos for agents that have a real one; others show no logo.
+fn logo_file(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "claude" => include_bytes!("../assets/logos/claude.svg"),
+        "openai" => include_bytes!("../assets/logos/openai.svg"),
+        "kiro" => include_bytes!("../assets/logos/kiro.svg"),
+        "gemini" => include_bytes!("../assets/logos/gemini.svg"),
+        _ => return None,
+    })
+}
+
+/// The logo for an agent's driver or registry id, and whether it is drawn in
+/// one colour (tinted with the text colour) rather than its own colours.
+pub fn agent_logo(id: &str) -> Option<(SharedString, bool)> {
+    let id = id.to_ascii_lowercase();
+    let (name, mono) = if id.contains("claude") || id.contains("anthropic") {
+        ("claude", false)
+    } else if id.contains("codex") || id.contains("openai") {
+        ("openai", true)
+    } else if id.contains("kiro") {
+        ("kiro", false)
+    } else if id.contains("gemini") {
+        ("gemini", false)
+    } else {
+        return None;
+    };
+    Some((format!("logos/{name}.svg").into(), mono))
+}
+
 pub struct EggspireAssets;
 
 impl AssetSource for EggspireAssets {
@@ -43,6 +72,13 @@ impl AssetSource for EggspireAssets {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#
             );
             return Ok(Some(Cow::Owned(svg.into_bytes())));
+        }
+        if let Some(bytes) = path
+            .strip_prefix("logos/")
+            .and_then(|p| p.strip_suffix(".svg"))
+            .and_then(logo_file)
+        {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
         gpui_kit::assets::Assets.load(path)
     }
