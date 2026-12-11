@@ -403,17 +403,21 @@ impl Render for EggspireApp {
             ActiveScreen::Settings => render_settings_screen(self, &theme, cx),
         };
 
+        let sidebar = crate::views::kit::sidebar(self, &theme, cx);
         let mut root = div()
             .id("eggspire-root")
             .relative()
             .size_full()
+            .flex()
+            .flex_row()
             .p(px(PANEL_GAP))
             .bg(theme.canvas_bg)
             .text_color(theme.text)
             .font_family(FONT_FAMILY)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
-            .child(body);
+            .child(sidebar)
+            .child(div().flex_1().min_w(px(0.0)).h_full().child(body));
 
         if let Some(notice) = self.state.status_notice.clone() {
             root = root.child(

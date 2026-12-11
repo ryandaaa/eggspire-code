@@ -7,6 +7,7 @@ pub const FONT_FAMILY: &str = "Onest";
 pub const PANEL_RADIUS: f32 = 16.0;
 pub const BUTTON_RADIUS: f32 = 8.0;
 pub const PANEL_GAP: f32 = 8.0;
+pub const SIDEBAR_WIDTH: f32 = 260.0;
 pub const SPLIT_PANEL_WIDTH: f32 = 520.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +54,10 @@ pub struct EggspireTheme {
     pub diff_add_fg: Hsla,
     pub diff_del_bg: Hsla,
     pub diff_del_fg: Hsla,
+    pub search_bg: Hsla,
+    pub tile_bg: Hsla,
+    pub text_faint: Hsla,
+    pub icon: Hsla,
 }
 
 impl EggspireTheme {
@@ -85,6 +90,10 @@ impl EggspireTheme {
             diff_add_fg: rgb(0x15803d).into(),
             diff_del_bg: rgb(0xfef2f2).into(),
             diff_del_fg: rgb(0xb91c1c).into(),
+            search_bg: rgb(0xffffff).into(),
+            tile_bg: rgb(0xf5f5f5).into(),
+            text_faint: rgb(0xa3a3a3).into(),
+            icon: rgb(0x404040).into(),
         }
     }
 
@@ -110,6 +119,10 @@ impl EggspireTheme {
             diff_add_fg: rgb(0x4ade80).into(),
             diff_del_bg: rgb(0x2a1416).into(),
             diff_del_fg: rgb(0xf87171).into(),
+            search_bg: rgb(0x121214).into(),
+            tile_bg: rgb(0x18181b).into(),
+            text_faint: rgb(0x5f5f66).into(),
+            icon: rgb(0xb4b4bb).into(),
         }
     }
 }

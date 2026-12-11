@@ -47,9 +47,14 @@ fn main() {
 
     let state_cell = std::rc::Rc::new(std::cell::RefCell::new(Some(state)));
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(t3_ui::assets::EggspireAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            if let Err(err) = cx.text_system().add_fonts(
+                t3_ui::assets::FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect(),
+            ) {
+                eprintln!("could not load Onest: {err}");
+            }
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
                     None,

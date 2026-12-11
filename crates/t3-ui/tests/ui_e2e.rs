@@ -30,11 +30,14 @@ async fn ui_e2e_full_five_screens_and_interactions(cx: &mut TestAppContext) {
         assert!(window.try_find("btn-new-thread").is_some());
         assert!(window.try_find("thread-row-t-auth").is_some());
 
-        // Toggle Light -> Dark theme
-        window.click("btn-theme-toggle", app);
+        // Running threads sit in the sidebar, the theme switch lives in Pengaturan
+        assert!(window.try_find("running-t-sqlite").is_some());
+        window.click("nav-settings", app);
+        window.click("btn-settings-theme", app);
         assert_eq!(view.read(app).state.theme_mode, ThemeMode::Dark);
-        window.click("btn-theme-toggle", app);
+        window.click("btn-settings-theme", app);
         assert_eq!(view.read(app).state.theme_mode, ThemeMode::Light);
+        window.click("nav-main", app);
 
         // Toggle collapsible "Sudah selesai hari ini"
         assert!(!view.read(app).state.done_today_expanded);
@@ -189,7 +192,8 @@ async fn ui_e2e_live_composer_approval_and_new_task(cx: &mut TestAppContext) {
     // Open the thread and type into the composer.
     vcx.update(|window, app| {
         window.render_frame(app);
-        window.click(gpui_kit::SharedString::from(format!("thread-row-{tid}")), app);
+        // A running thread is opened from the sidebar.
+        window.click(gpui_kit::SharedString::from(format!("running-{tid}")), app);
         window.render_frame(app);
         assert_eq!(view.read(app).state.active_thread_id.as_deref(), Some(tid.as_str()));
     });

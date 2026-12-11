@@ -389,6 +389,24 @@ impl AppState {
             })
     }
 
+    /// The agent's display name for a provider id, e.g. "codex" -> "Codex".
+    pub fn agent_name(&self, provider: &str) -> String {
+        let config = self.store.config();
+        if let Some(name) = config
+            .providers
+            .iter()
+            .find(|p| p.instance_id == provider || p.driver == provider)
+            .and_then(|p| p.display_name.clone())
+        {
+            return name;
+        }
+        let mut chars = provider.chars();
+        match chars.next() {
+            Some(c) => c.to_uppercase().chain(chars).collect(),
+            None => "Agent".to_string(),
+        }
+    }
+
     pub fn selected_model_label(&self) -> String {
         self.model_label(&self.selected_model_provider, &self.selected_model_name)
     }

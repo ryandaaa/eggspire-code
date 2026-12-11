@@ -1,10 +1,13 @@
+//! Daftar kerja: what needs the user, what is ready to review, and a fold
+//! for what finished today. Running threads live in the sidebar.
+
 use crate::app::EggspireApp;
-use crate::state::ActiveScreen;
-use crate::theme::{BUTTON_RADIUS, EggspireTheme, FONT_FAMILY, PANEL_GAP};
-use crate::views::{ghost_button, primary_button, secondary_button, surface_panel};
+use crate::assets::icon;
+use crate::theme::EggspireTheme;
+use crate::views::kit::{body, btn_outline, btn_solid, card, header, line, section_title, work_row};
 use gpui_kit::{
-    Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt, div, px,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt, div, px, svg,
 };
 use t3_proto::ThreadShell;
 
@@ -13,389 +16,178 @@ pub fn render_main_screen(
     theme: &EggspireTheme,
     cx: &mut Context<EggspireApp>,
 ) -> Div {
-    let (needs_you, ready_review, running, done_today) = app.state.grouped_threads();
-    let projects = app.state.store.projects();
-    let active_proj_id = app.state.active_project_id.clone();
+    let (needs_you, ready_review, _running, done_today) = app.state.grouped_threads();
 
-    // Left main panel: Daftar kerja
-    let mut list_body = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .gap(px(20.0))
-        .px(px(20.0))
-        .py(px(16.0))
-        .id("work-list")
-        .overflow_y_scroll();
+    let new_thread = btn_solid(theme, "btn-new-thread", "Thread baru", Some("N"))
+        .on_click(cx.listener(|this, _, window, cx| this.new_task(window, cx)))
+        .test_support()
+        .into_any_element();
 
-    if !app.state.live && app.state.store.threads().is_empty() {
-        list_body = list_body.child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.text_secondary)
-                .child("Belum terhubung ke server. Buka Pengaturan, tempel Pairing URL dari `t3 serve`, lalu tekan Hubungkan."),
+    let mut content = body("work-list");
+
+    if needs_you.is_empty() && ready_review.is_empty() {
+        let text = if !app.state.live && app.state.store.threads().is_empty() {
+            "Belum terhubung ke server. Buka Pengaturan, tempel Pairing URL, lalu tekan Hubungkan."
+        } else {
+            "Tidak ada yang menunggu kamu."
+        };
+        content = content.child(
+            line(text)
+                .text_size(px(14.0))
+                .text_color(theme.text_secondary),
         );
     }
 
-    // Multi-repo project strip (plain text selector, no badges)
-    if !projects.is_empty() {
-        let mut repo_row = div().flex().flex_row().items_center().gap(px(6.0));
-        for proj in projects {
-            let pid = proj.id.clone();
-            let is_active = active_proj_id.as_deref() == Some(pid.as_str());
-            let mut item = div()
-                .id(SharedString::from(format!("proj-{}", proj.id)))
-                .px(px(10.0))
-                .py(px(4.0))
-                .rounded(px(BUTTON_RADIUS))
-                .text_size(px(12.0))
-                .cursor_pointer()
-                .text_color(if is_active { theme.text } else { theme.text_tertiary })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.active_project_id = Some(pid.clone());
-                    cx.notify();
-                }))
-                .child(proj.title);
-            if is_active {
-                item = item.bg(theme.active_bg);
-            }
-            repo_row = repo_row.child(item.test_support());
+    if !needs_you.is_empty() {
+        let mut section = group().child(section_title(theme, "Perlu kamu"));
+        for t in &needs_you {
+            section = section.child(needs_you_row(app, t, theme, cx));
         }
-        list_body = list_body.child(repo_row);
+        content = content.child(section);
     }
 
-    list_body = list_body.child(render_section(app, "Perlu kamu", &needs_you, theme, cx));
-    list_body = list_body.child(render_section(app, "Siap direview", &ready_review, theme, cx));
-    list_body = list_body.child(render_section(app, "Sedang berjalan", &running, theme, cx));
+    let mut ready = group();
+    if !ready_review.is_empty() {
+        ready = ready.child(section_title(theme, "Siap direview"));
+        for t in &ready_review {
+            ready = ready.child(review_row(app, t, theme, cx));
+        }
+    }
 
-    // Collapsible "Sudah selesai hari ini"
-    let done_label = if app.state.done_today_expanded {
-        format!("▾ Sudah selesai hari ini ({})", done_today.len())
-    } else {
-        format!("▸ Sudah selesai hari ini ({})", done_today.len())
-    };
-    let mut done_block = div().flex().flex_col().gap(px(4.0)).child(
+    // "Sudah selesai hari ini": a quiet tile that unfolds the finished threads.
+    let expanded = app.state.done_today_expanded;
+    ready = ready.child(
         div()
             .id("toggle-done-today")
-            .text_size(px(12.0))
-            .text_color(theme.text_muted)
+            .mt(px(8.0))
+            .h(px(44.0))
+            .rounded(px(10.0))
+            .bg(theme.tile_bg)
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(16.0))
+            .text_size(px(14.0))
+            .text_color(theme.text_secondary)
             .cursor_pointer()
-            .py(px(4.0))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.state.done_today_expanded = !this.state.done_today_expanded;
                 cx.notify();
             }))
-            .child(done_label)
+            .child(line("Sudah selesai hari ini"))
+            .child(
+                svg()
+                    .path(icon(if expanded { "minus" } else { "plus" }))
+                    .size(px(16.0))
+                    .text_color(theme.text_secondary),
+            )
             .test_support(),
     );
-    if app.state.done_today_expanded {
-        for thread in &done_today {
-            done_block = done_block.child(render_thread_row(app, thread, theme, cx));
+    if expanded {
+        for t in &done_today {
+            let sub = t.last_activity_summary().unwrap_or_else(|| {
+                format!("{} selesai", app.state.agent_name(&t.model_selection.provider))
+            });
+            ready = ready.child(open_row(t, sub, div().into_any_element(), theme, cx));
         }
     }
-    list_body = list_body.child(done_block);
+    content = content.child(ready);
 
-    let main_header = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .px(px(20.0))
-        .py(px(16.0))
-        .child(
-            div()
-                .text_size(px(18.0))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child("Daftar kerja"),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(ghost_button(
-                    "nav-search",
-                    "Cari  Ctrl K",
-                    theme,
-                    |this, _, window, cx| {
-                        this.toggle_search(window, cx);
-                    },
-                    cx,
-                ))
-                .child(ghost_button(
-                    "nav-providers",
-                    "Provider",
-                    theme,
-                    |this, _, _, cx| {
-                        this.state.active_screen = ActiveScreen::Providers;
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .child(ghost_button(
-                    "nav-settings",
-                    "Pengaturan",
-                    theme,
-                    |this, _, _, cx| {
-                        this.state.active_screen = ActiveScreen::Settings;
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .child(secondary_button(
-                    "btn-theme-toggle",
-                    theme.mode.toggle().label(),
-                    None,
-                    theme,
-                    |this, _, _, cx| {
-                        this.state.theme_mode = this.state.theme_mode.toggle();
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .child(primary_button(
-                    "btn-new-thread",
-                    "Thread baru",
-                    Some("N"),
-                    theme,
-                    |this, _, window, cx| {
-                        this.new_task(window, cx);
-                    },
-                    cx,
-                )),
-        );
-
-    let left_panel = surface_panel(theme.main_panel_bg, theme.border)
-        .flex_1()
-        .h_full()
-        .child(main_header)
-        .child(list_body);
-
-    // Right child panel: "Sedang berjalan" live overview (matches Main mockup)
-    let mut right_body = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .gap(px(12.0))
-        .px(px(18.0))
-        .py(px(16.0));
-
-    if running.is_empty() && needs_you.is_empty() {
-        right_body = right_body.child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.text_muted)
-                .child("Belum ada agen yang sedang berjalan."),
-        );
-    } else {
-        for thread in running.iter().chain(needs_you.iter()) {
-            let tid_open = thread.id.clone();
-            let tid_split = thread.id.clone();
-            let model_label = app
-                .state
-                .model_label(&thread.model_selection.provider, &thread.model_selection.model);
-            let detail_snippet = if thread.has_pending_approval() {
-                "Menunggu izin kamu".to_string()
-            } else {
-                thread
-                    .last_activity_summary()
-                    .unwrap_or_else(|| "Agen sedang bekerja…".to_string())
-            };
-
-            right_body = right_body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .py(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("right-open-{}", thread.id)))
-                                    .text_size(px(14.0))
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.state.open_thread(&tid_open);
-                                        cx.notify();
-                                    }))
-                                    .child(thread.title.clone())
-                                    .test_support(),
-                            )
-                            .child(ghost_button(
-                                SharedString::from(format!("right-split-{}", thread.id)),
-                                "Split",
-                                theme,
-                                move |this, _, _, cx| {
-                                    this.state.open_split(&tid_split);
-                                    cx.notify();
-                                },
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.text_tertiary)
-                            .child(model_label),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.text_secondary)
-                            .child(detail_snippet),
-                    ),
-            );
-        }
-    }
-
-    let right_panel = surface_panel(theme.child_panel_bg, theme.border)
-        .w(px(360.0))
-        .h_full()
-        .child(
-            // Title on top, connection state on its own line so a long label never overlaps.
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .px(px(18.0))
-                .py(px(16.0))
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child("Sedang berjalan"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.text_muted)
-                        .child(app.state.connection_label.clone()),
-                ),
-        )
-        .child(right_body);
-
-    div()
-        .flex()
-        .flex_row()
-        .size_full()
-        .gap(px(PANEL_GAP))
-        .font_family(FONT_FAMILY)
-        .child(left_panel)
-        .child(right_panel)
+    card(theme)
+        .child(header(theme, "Daftar kerja", None, vec![new_thread]))
+        .child(content)
 }
 
-fn render_section(
-    app: &EggspireApp,
-    heading: &str,
-    threads: &[ThreadShell],
+fn group() -> Div {
+    div().flex().flex_col().gap(px(8.0)).max_w(px(820.0))
+}
+
+/// A row that opens its thread when clicked.
+fn open_row(
+    thread: &ThreadShell,
+    sub: String,
+    action: AnyElement,
     theme: &EggspireTheme,
     cx: &mut Context<EggspireApp>,
-) -> Div {
-    let mut section = div().flex().flex_col().gap(px(4.0)).child(
-        div()
-            .text_size(px(12.0))
-            .font_weight(gpui_kit::FontWeight::MEDIUM)
-            .text_color(theme.text_muted)
-            .pb(px(4.0))
-            .child(heading.to_string()),
-    );
-
-    if threads.is_empty() {
-        section = section.child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.text_tertiary)
-                .py(px(4.0))
-                .child("Kosong"),
-        );
-    } else {
-        for thread in threads {
-            section = section.child(render_thread_row(app, thread, theme, cx));
-        }
-    }
-    section
+) -> impl IntoElement {
+    let tid = thread.id.clone();
+    work_row(
+        theme,
+        SharedString::from(format!("thread-row-{}", thread.id)),
+        thread.title.clone(),
+        sub,
+        action,
+    )
+    .on_click(cx.listener(move |this, _, _, cx| {
+        this.state.open_thread(&tid);
+        cx.notify();
+    }))
+    .test_support()
 }
 
-fn render_thread_row(
+fn needs_you_row(
     app: &EggspireApp,
     thread: &ThreadShell,
     theme: &EggspireTheme,
     cx: &mut Context<EggspireApp>,
 ) -> impl IntoElement {
+    let agent = app.state.agent_name(&thread.model_selection.provider);
     let tid = thread.id.clone();
-    let model = app
-        .state
-        .model_label(&thread.model_selection.provider, &thread.model_selection.model);
-    let right_meta = if thread.has_pending_approval() {
-        "Menunggu izin".to_string()
-    } else if thread.has_error() {
-        "Gagal".to_string()
-    } else if thread.changed_files_count > 0 {
-        format!("{} file diubah", thread.changed_files_count)
+    let (sub, label, solid) = if thread.has_pending_approval() {
+        let what = thread
+            .pending_runtime_request
+            .as_ref()
+            .map(|r| r.kind.to_lowercase())
+            .unwrap_or_default();
+        let sub = if what.contains("command") || what.contains("exec") {
+            format!("{agent} minta izin menjalankan perintah")
+        } else {
+            format!("{agent} minta izin")
+        };
+        (sub, "Periksa", true)
     } else {
-        crate::state::relative_time(thread.updated_at.as_deref().unwrap_or_default())
+        let err = thread.last_activity_summary().unwrap_or_else(|| "gagal".to_string());
+        (format!("{agent} berhenti: {err}"), "Lihat error", false)
     };
-    let branch = thread.branch.clone().unwrap_or_default();
+    let id = SharedString::from(format!("act-{}", thread.id));
+    let btn = if solid {
+        btn_solid(theme, id, label, None)
+    } else {
+        btn_outline(theme, id, label, None)
+    }
+    .on_click(cx.listener(move |this, _, _, cx| {
+        this.state.open_thread(&tid);
+        cx.stop_propagation();
+        cx.notify();
+    }))
+    .test_support()
+    .into_any_element();
+    open_row(thread, sub, btn, theme, cx)
+}
 
-    div()
-        .id(SharedString::from(format!("thread-row-{}", thread.id)))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .px(px(10.0))
-        .py(px(9.0))
-        .rounded(px(BUTTON_RADIUS))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme.active_bg))
+fn review_row(
+    app: &EggspireApp,
+    thread: &ThreadShell,
+    theme: &EggspireTheme,
+    cx: &mut Context<EggspireApp>,
+) -> impl IntoElement {
+    let agent = app.state.agent_name(&thread.model_selection.provider);
+    let sub = if thread.changed_files_count > 0 {
+        format!("{agent} mengubah {} file", thread.changed_files_count)
+    } else {
+        thread
+            .last_activity_summary()
+            .unwrap_or_else(|| format!("{agent} selesai"))
+    };
+    let tid = thread.id.clone();
+    let btn = btn_outline(theme, SharedString::from(format!("review-{}", thread.id)), "Review diff", None)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.state.open_thread(&tid);
+            this.state.open_diff();
+            cx.stop_propagation();
             cx.notify();
         }))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .truncate()
-                        .child(thread.title.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.text_muted)
-                        .child(model),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.text_tertiary)
-                        .truncate()
-                        .child(branch),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.text_tertiary)
-                .child(right_meta),
-        )
         .test_support()
+        .into_any_element();
+    open_row(thread, sub, btn, theme, cx)
 }

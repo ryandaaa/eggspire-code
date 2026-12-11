@@ -1,4 +1,5 @@
 pub mod app;
+pub mod assets;
 pub mod bridge;
 pub mod state;
 pub mod theme;
