@@ -1,13 +1,50 @@
+//! Provider screen from the target image: built-in agents, then agents from
+//! the ACP Registry with a search field.
+
 use crate::app::EggspireApp;
-use crate::state::ActiveScreen;
-use crate::theme::{BUTTON_RADIUS, EggspireTheme, FONT_FAMILY, PANEL_GAP};
-use crate::views::{ghost_button, primary_button, secondary_button, surface_panel};
-use crate::state::UiRpcIntent;
+use crate::theme::{EggspireTheme, FONT_FAMILY};
+use crate::views::kit::{block_title, body, btn_outline, btn_solid, card, header, line, section_title};
 use gpui_kit::component::input::Input;
 use gpui_kit::{
-    Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, Context, Div, FontWeight, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt, div, px,
 };
+
+/// Stand-in for the agent's logo: its first letter on a soft tile.
+fn logo_tile(theme: &EggspireTheme, name: &str) -> Div {
+    div()
+        .size(px(32.0))
+        .flex_shrink_0()
+        .rounded(px(8.0))
+        .bg(theme.tile_bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.text_secondary)
+        .child(name.chars().next().unwrap_or('A').to_uppercase().to_string())
+}
+
+fn prov_row(theme: &EggspireTheme, name: String, detail: String, action: AnyElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(16.0))
+        .py(px(14.0))
+        .child(logo_tile(theme, &name))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(line(name).text_size(px(15.0)).font_weight(FontWeight::MEDIUM).flex_shrink_0())
+                .child(line(detail).text_size(px(14.0)).text_color(theme.text_secondary).truncate()),
+        )
+        .child(action)
+}
 
 pub fn render_providers_screen(
     app: &EggspireApp,
@@ -17,299 +54,99 @@ pub fn render_providers_screen(
     let config = app.state.store.config();
     let acp_agents = app.state.store.acp_agents();
 
-    let header = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .px(px(20.0))
-        .py(px(16.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .child(ghost_button(
-                    "btn-providers-back",
-                    "← Daftar kerja",
-                    theme,
-                    |this, _, _, cx| {
-                        this.state.active_screen = ActiveScreen::Main;
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .child(
-                    div()
-                        .text_size(px(18.0))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child("Provider"),
-                ),
-        )
-        .child(secondary_button(
-            "btn-providers-refresh",
-            "Periksa ulang",
-            None,
-            theme,
-            |this, _, _, cx| {
-                this.state.status_notice = Some("Memeriksa ulang provider…".to_string());
-                this.state.emit(UiRpcIntent::RefreshProviders);
-                cx.notify();
-            },
-            cx,
-        ));
-
-    // Built-in providers section ("Bawaan": Claude, Codex, Kiro with 32x32 1:1 logo slot)
-    let mut builtin_col = div().flex().flex_col().gap(px(8.0)).child(
-        div()
-            .text_size(px(12.0))
-            .font_weight(gpui_kit::FontWeight::MEDIUM)
-            .text_color(theme.text_muted)
-            .child("Bawaan"),
-    );
-
+    let mut builtin = div().flex().flex_col().gap(px(4.0)).child(section_title(theme, "Bawaan"));
     for prov in &config.providers {
-        let display_name = prov.display_name.clone().unwrap_or_else(|| prov.driver.clone());
-        let is_ready = prov.status == "ready";
-        let enabled = prov.enabled;
-        let installed = prov.installed;
-        let needs_login = installed && prov.auth.status == "unauthenticated";
-        let initial = display_name
-            .chars()
-            .next()
-            .unwrap_or('P')
-            .to_string();
-        let mut status_line = if !enabled {
+        let name = prov.display_name.clone().unwrap_or_else(|| prov.driver.clone());
+        let detail = if !prov.enabled {
             "Nonaktif".to_string()
-        } else if !installed {
-            "CLI belum terpasang di mesin server".to_string()
-        } else if needs_login {
-            format!("Perlu login di mesin server ({})", login_hint(&prov.driver))
-        } else if is_ready {
-            prov.auth.label.clone().unwrap_or_else(|| "Siap".to_string())
+        } else if !prov.installed {
+            "CLI belum terpasang di server".to_string()
+        } else if prov.auth.status == "unauthenticated" {
+            format!("Belum login, jalankan {} di server", login_hint(&prov.driver))
+        } else if prov.status == "ready" {
+            prov.auth.label.as_deref().and_then(|l| l.rsplit(" \u{b7} ").next()).filter(|l| !l.starts_with("Terhubung"))
+                .map(|plan| format!("Masuk, {plan}")).unwrap_or_else(|| "Masuk".to_string())
         } else {
             prov.message.clone().unwrap_or_else(|| prov.status.clone())
         };
-        if let Some(v) = &prov.version {
-            status_line.push_str(&format!(" · v{v}"));
-        }
         let pid = prov.instance_id.clone();
-
-        builtin_col = builtin_col.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .py(px(10.0))
-                .px(px(10.0))
-                .rounded(px(BUTTON_RADIUS))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.0))
-                        // 32x32 1:1 logo placeholder square (per HANDOFF.md §9c)
-                        .child(
-                            div()
-                                .w(px(32.0))
-                                .h(px(32.0))
-                                .rounded(px(8.0))
-                                .bg(theme.active_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(13.0))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(initial),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(px(14.0))
-                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .text_color(theme.text)
-                                        .child(display_name),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(theme.text_tertiary)
-                                        .child(status_line),
-                                ),
-                        ),
-                )
-                .child(secondary_button(
-                    SharedString::from(format!("btn-prov-{}", prov.instance_id)),
-                    if enabled { "Nonaktifkan" } else { "Aktifkan" },
-                    None,
-                    theme,
-                    move |this, _, _, cx| {
-                        this.state.toggle_provider(&pid);
-                        cx.notify();
-                    },
-                    cx,
-                )),
-        );
+        let id = SharedString::from(format!("btn-prov-{}", prov.instance_id));
+        let btn = if prov.enabled {
+            btn_outline(theme, id, "Nonaktifkan", None)
+        } else {
+            btn_solid(theme, id, "Aktifkan", None)
+        }
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.state.toggle_provider(&pid);
+            cx.notify();
+        }))
+        .test_support()
+        .into_any_element();
+        builtin = builtin.child(prov_row(theme, name, detail, btn));
     }
 
-    // ACP Registry section ("Dari ACP Registry")
-    let mut acp_col = div().flex().flex_col().gap(px(8.0)).pt(px(12.0)).child(
-        div()
-            .text_size(px(12.0))
-            .font_weight(gpui_kit::FontWeight::MEDIUM)
-            .text_color(theme.text_muted)
-            .child("Dari ACP Registry"),
-    )
-    .child(
+    let search = div()
+        .w(px(260.0))
+        .h(px(38.0))
+        .rounded(px(8.0))
+        .bg(theme.tile_bg)
+        .px(px(4.0))
+        .flex()
+        .items_center()
+        .text_size(px(14.0))
+        .child(Input::new(&app.acp_search_input).id("input-acp-search").appearance(false));
+    let mut registry = div().flex().flex_col().gap(px(4.0)).child(
         div()
             .flex()
-            .flex_row()
             .items_center()
-            .gap(px(8.0))
-            .child(div().flex_1().child(Input::new(&app.acp_search_input).id("input-acp-search")))
-            .child(secondary_button(
-                "btn-acp-search",
-                "Cari",
-                None,
-                theme,
-                |this, _, _, cx| {
-                    this.state.search_acp();
-                    cx.notify();
-                },
-                cx,
-            )),
+            .gap(px(12.0))
+            .pb(px(4.0))
+            .child(block_title(theme, "Dari ACP Registry").flex_1())
+            .child(search),
     );
     if acp_agents.is_empty() {
-        acp_col = acp_col.child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.text_tertiary)
-                .child("Tekan Cari untuk memuat daftar agen dari ACP Registry."),
+        registry = registry.child(
+            line("Tekan Enter di kolom cari untuk memuat daftar agent.")
+                .py(px(14.0))
+                .text_size(px(14.0))
+                .text_color(theme.text_secondary),
         );
     }
-
     for agent in &acp_agents {
         let aid = agent.id.clone();
-        let installed = agent.installed;
-        let btn = if installed {
-            secondary_button(
-                SharedString::from(format!("btn-acp-{}", agent.id)),
-                if app.state.live { "Terpasang" } else { "Hapus" },
-                None,
-                theme,
-                move |this, _, _, cx| {
-                    this.state.toggle_acp_agent_install(&aid);
-                    cx.notify();
-                },
-                cx,
-            )
-            .into_any_element()
+        let id = SharedString::from(format!("btn-acp-{}", agent.id));
+        let btn = if agent.installed {
+            btn_outline(theme, id, "Hapus", None)
         } else {
-            primary_button(
-                SharedString::from(format!("btn-acp-{}", agent.id)),
-                "Pasang",
-                None,
-                theme,
-                move |this, _, _, cx| {
-                    this.state.toggle_acp_agent_install(&aid);
-                    cx.notify();
-                },
-                cx,
-            )
-            .into_any_element()
-        };
-
-        acp_col = acp_col.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .py(px(10.0))
-                .px(px(10.0))
-                .rounded(px(BUTTON_RADIUS))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .child(agent.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.text_tertiary)
-                                .child(agent.description.clone().unwrap_or_default()),
-                        ),
-                )
-                .child(btn),
-        );
+            btn_outline(theme, id, "Tambah", None)
+        }
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.state.toggle_acp_agent_install(&aid);
+            cx.notify();
+        }))
+        .test_support()
+        .into_any_element();
+        let detail = agent.description.clone().unwrap_or_else(|| {
+            if agent.installed { "Terpasang".to_string() } else { "Tersedia".to_string() }
+        });
+        registry = registry.child(prov_row(theme, agent.name.clone(), detail, btn));
     }
 
-    // Local ACP command link at bottom
-    let local_acp = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .pt(px(16.0))
-        .child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.text_secondary)
-                .child("Agen yang dipasang muncul sebagai provider dan bisa dipilih di composer."),
-        )
-        .child(ghost_button(
-            "btn-local-acp",
-            "Muat ulang",
-            theme,
-            |this, _, _, cx| {
-                this.state.emit(UiRpcIntent::RefreshProviders);
-                cx.notify();
-            },
-            cx,
-        ));
-
-    let panel = surface_panel(theme.main_panel_bg, theme.border)
-        .flex_1()
-        .h_full()
-        .child(header)
-        .child(
-            div()
-                .id("providers-scroll")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .gap(px(12.0))
-                .px(px(20.0))
-                .py(px(8.0))
-                .overflow_y_scroll()
-                .child(builtin_col)
-                .child(acp_col)
-                .child(local_acp),
-        );
+    let content = body("providers-body").child(
+        div()
+            .max_w(px(820.0))
+            .flex()
+            .flex_col()
+            .gap(px(28.0))
+            .child(builtin)
+            .child(registry),
+    );
 
     div()
         .flex()
-        .flex_row()
         .size_full()
-        .gap(px(PANEL_GAP))
         .font_family(FONT_FAMILY)
-        .child(panel)
+        .child(card(theme).child(header(theme, "Provider", None, vec![])).child(content))
 }
 
 fn login_hint(driver: &str) -> &'static str {
@@ -317,6 +154,6 @@ fn login_hint(driver: &str) -> &'static str {
         "claudeAgent" => "claude login",
         "codex" => "codex login",
         "kiro" => "kiro-cli login",
-        _ => "login CLI agen",
+        _ => "login CLI",
     }
 }

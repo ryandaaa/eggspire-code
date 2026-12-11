@@ -33,9 +33,9 @@ async fn ui_e2e_full_five_screens_and_interactions(cx: &mut TestAppContext) {
         // Running threads sit in the sidebar, the theme switch lives in Pengaturan
         assert!(window.try_find("running-t-sqlite").is_some());
         window.click("nav-settings", app);
-        window.click("btn-settings-theme", app);
+        window.click("btn-theme-dark", app);
         assert_eq!(view.read(app).state.theme_mode, ThemeMode::Dark);
-        window.click("btn-settings-theme", app);
+        window.click("btn-theme-light", app);
         assert_eq!(view.read(app).state.theme_mode, ThemeMode::Light);
         window.click("nav-main", app);
 
@@ -92,18 +92,14 @@ async fn ui_e2e_full_five_screens_and_interactions(cx: &mut TestAppContext) {
             .find(|a| a.id == "gemini-cli")
             .unwrap();
         assert!(gemini.installed);
-        window.click("btn-providers-back", app);
+        window.click("nav-main", app);
         assert_eq!(view.read(app).state.active_screen, ActiveScreen::Main);
 
-        // 6. Open Settings screen & trigger storage cleanup
+        // 6. Open Settings screen: pairing and project fields are there
         window.click("nav-settings", app);
         assert_eq!(view.read(app).state.active_screen, ActiveScreen::Settings);
-        assert!(window.try_find("btn-storage-cleanup").is_some());
-        window.click("btn-storage-cleanup", app);
-        assert_eq!(
-            view.read(app).state.status_notice.as_deref(),
-            Some("Pembersihan penyimpanan dijalankan")
-        );
+        assert!(window.try_find("btn-pair").is_some());
+        assert!(window.try_find("btn-add-project").is_some());
     });
 }
 
