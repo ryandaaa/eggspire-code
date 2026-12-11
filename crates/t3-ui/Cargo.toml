@@ -1,0 +1,28 @@
+[package]
+name = "t3-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "t3_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "eggspire-code"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+alacritty_terminal.workspace = true
+gpui-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+t3-client.workspace = true
+t3-proto.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+gpui-kit = { version = "0.13.0", features = ["test-support"] }

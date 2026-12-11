@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/t3-proto",
+    "crates/t3-client",
+    "crates/eggspire-code-cli",
+    "crates/t3-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dirs = "6"
+clap = { version = "4", features = ["derive"] }
+alacritty_terminal = "0.26"
+notify-rust = "4"
+keyring = "3"
+gpui-kit = "0.13.0"
+t3-proto = { path = "crates/t3-proto" }
+t3-client = { path = "crates/t3-client" }
