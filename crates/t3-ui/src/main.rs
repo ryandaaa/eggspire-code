@@ -58,7 +58,7 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
                     None,
-                    size(px(1280.0), px(820.0)),
+                    window_size(),
                     cx,
                 ))),
                 ..WindowOptions::default()
@@ -73,4 +73,16 @@ fn main() {
             })
             .detach_and_log_err(cx);
         });
+}
+
+/// Window size; `EGGSPIRE_WINDOW_SIZE=1440x900` overrides the default, which
+/// lets screenshots be taken at the same size as the target images.
+fn window_size() -> gpui_kit::Size<gpui_kit::Pixels> {
+    std::env::var("EGGSPIRE_WINDOW_SIZE")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some(size(px(w.trim().parse().ok()?), px(h.trim().parse().ok()?)))
+        })
+        .unwrap_or_else(|| size(px(1280.0), px(820.0)))
 }
