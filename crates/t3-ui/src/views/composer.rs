@@ -9,10 +9,19 @@ use crate::theme::{BUTTON_RADIUS, EggspireTheme};
 use crate::views::kit::{btn_outline, kbd, line};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::{
-    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Animation, AnimationExt, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt, deferred, div, svg,
 };
 use t3_proto::{RUNTIME_MODES, runtime_mode_label};
+
+/// Short fade-and-rise used by every popup, so they all open the same way.
+fn fade_up(el: gpui_kit::Stateful<Div>, id: &'static str) -> impl IntoElement {
+    el.with_animation(
+        id,
+        Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui_kit::ease_out_quint()),
+        |this, d| this.opacity(d).mt(zpx(6.0 * (1.0 - d))),
+    )
+}
 
 fn panel(theme: &EggspireTheme, id: &'static str) -> gpui_kit::Stateful<Div> {
     div()
@@ -109,7 +118,7 @@ fn control(
         .relative()
         .flex_shrink_0()
         .child(btn.test_support())
-        .children(panel_el.filter(|_| open).map(|p| deferred(p).with_priority(2)))
+        .children(panel_el.filter(|_| open).map(|p| deferred(fade_up(p, "anim-menu")).with_priority(2)))
 }
 
 fn model_panel(app: &EggspireApp, theme: &EggspireTheme, cx: &mut Context<EggspireApp>) -> gpui_kit::Stateful<Div> {
@@ -400,7 +409,7 @@ pub fn composer(
         .child(controls);
     if !is_split {
         if let Some(h) = helper(app, theme, cx) {
-            boxed = boxed.child(deferred(h).with_priority(3));
+            boxed = boxed.child(deferred(fade_up(h, "anim-helper")).with_priority(3));
         }
     }
 

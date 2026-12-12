@@ -10,7 +10,7 @@ use crate::views::{
 };
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    Animation, AnimationExt, AppContext, SharedString, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseMoveEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled,
     Subscription, TestSupportExt, Window, div, px,
 };
@@ -551,7 +551,25 @@ impl Render for EggspireApp {
         if !self.state.sidebar_collapsed {
             content = content.child(crate::views::chrome::resize_handle("resize-sidebar", Drag::Sidebar, cx));
         }
-        let content = content.child(div().flex_1().min_w(px(0.0)).h_full().child(body));
+        let screen_key = format!(
+            "screen-{:?}-{}-{}",
+            self.state.active_screen,
+            self.state.active_thread_id.as_deref().unwrap_or(""),
+            self.state.drafting_new_task
+        );
+        let content = content.child(
+            div()
+                .id(SharedString::from(screen_key.clone()))
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .child(body)
+                .with_animation(
+                    SharedString::from(screen_key),
+                    Animation::new(Duration::from_millis(160)).with_easing(gpui_kit::ease_out_quint()),
+                    |this, d| this.opacity(d),
+                ),
+        );
 
         let mut root = div()
             .id("eggspire-root")

@@ -4,6 +4,7 @@ pub mod composer;
 pub mod diff_screen;
 pub mod kit;
 pub mod main_screen;
+pub mod markdown;
 pub mod providers_screen;
 pub mod settings_screen;
 pub mod thread_screen;

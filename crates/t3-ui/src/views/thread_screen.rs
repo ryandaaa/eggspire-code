@@ -183,7 +183,7 @@ fn stream(
             MessageRole::Assistant => div()
                 .text_size(zpx(16.0))
                 .line_height(zpx(26.4))
-                .child(crate::views::kit::md_inline(&msg.text)),
+                .child(crate::views::markdown::md_blocks(theme, &msg.text)),
             MessageRole::Tool | MessageRole::System => div()
                 .text_size(zpx(15.0))
                 .line_height(zpx(24.75))
