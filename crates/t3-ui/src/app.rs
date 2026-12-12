@@ -54,6 +54,9 @@ pub struct EggspireApp {
     _subscriptions: Vec<Subscription>,
     main_hint_short: bool,
     pub drag: Option<Drag>,
+    /// Sidebar width actually drawn this frame; eases toward the target on collapse/expand.
+    sidebar_visual: f32,
+    sidebar_frame: Option<std::time::Instant>,
     applied_theme: Option<crate::theme::ThemeMode>,
 }
 
@@ -131,6 +134,8 @@ impl EggspireApp {
             main_input,
             main_hint_short: false,
             drag: None,
+            sidebar_visual: crate::theme::SIDEBAR_WIDTH,
+            sidebar_frame: None,
             applied_theme: None,
             split_input,
             search_input,
@@ -535,11 +540,29 @@ impl Render for EggspireApp {
             ActiveScreen::Settings => render_settings_screen(self, &theme, cx),
         };
 
-        let sidebar = if self.state.sidebar_collapsed {
-            crate::views::chrome::sidebar_strip(self, &theme, cx).into_any_element()
+        let target = if self.state.sidebar_collapsed { 56.0 } else { self.state.sidebar_width };
+        let now = std::time::Instant::now();
+        let dt = self.sidebar_frame.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(0.0).min(0.05);
+        if self.drag == Some(Drag::Sidebar) || (self.sidebar_visual - target).abs() < 0.5 {
+            self.sidebar_visual = target;
+            self.sidebar_frame = None;
         } else {
+            self.sidebar_visual += (target - self.sidebar_visual) * (1.0 - (-dt / 0.055).exp());
+            self.sidebar_frame = Some(now);
+            window.request_animation_frame();
+        }
+        let show_full = !self.state.sidebar_collapsed || self.sidebar_visual > 120.0;
+        let sidebar_inner = if show_full {
             crate::views::kit::sidebar(self, &theme, cx).into_any_element()
+        } else {
+            crate::views::chrome::sidebar_strip(self, &theme, cx).into_any_element()
         };
+        let sidebar = div()
+            .h_full()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .w(zpx(self.sidebar_visual))
+            .child(sidebar_inner);
         let mut content = div()
             .flex_1()
             .min_h(px(0.0))
