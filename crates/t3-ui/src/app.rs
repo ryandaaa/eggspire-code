@@ -633,7 +633,7 @@ impl Render for EggspireApp {
                     }
                 }),
             )
-            .child(crate::views::chrome::titlebar(self, &theme, cx))
+            .child(crate::views::chrome::titlebar(&theme))
             .child(content);
         if !cfg!(target_os = "windows") {
             root = root.children(crate::views::chrome::edge_grips());

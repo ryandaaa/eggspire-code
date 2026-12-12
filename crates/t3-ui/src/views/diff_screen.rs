@@ -8,7 +8,7 @@ use crate::views::kit::{
     block_title, body, btn_outline, btn_solid, card, header, kv, line, panel_body, side_panel,
 };
 use gpui_kit::{
-    Context, Div, FontWeight, InteractiveElement, ParentElement, SharedString,
+    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt, div, px,
 };
 use t3_proto::DiffLineKind;
@@ -173,7 +173,12 @@ pub fn render_diff_screen(
                 .test_support(),
         );
 
-    let right = side_panel(theme, app.state.inspector_width, "Perubahan").child(
+    let right = side_panel(
+        theme,
+        app.state.inspector_width,
+        "Perubahan",
+        crate::views::chrome::panel_toggle(theme, crate::app::Drag::Inspector, cx).test_support(),
+    ).child(
         panel_body("diff-panel")
             .child(files)
             .child(cps)
@@ -194,8 +199,15 @@ pub fn render_diff_screen(
         .size_full()
         .font_family(FONT_FAMILY)
         .child(main)
-        .children((!app.state.inspector_collapsed).then(|| {
+        .child(if app.state.inspector_collapsed {
+            div().w(zpx(PANEL_GAP)).flex_shrink_0().into_any_element()
+        } else {
             crate::views::chrome::resize_handle("resize-inspector", crate::app::Drag::Inspector, cx)
-        }))
-        .children((!app.state.inspector_collapsed).then_some(right))
+                .into_any_element()
+        })
+        .child(if app.state.inspector_collapsed {
+            crate::views::chrome::inspector_strip(theme, cx).into_any_element()
+        } else {
+            right.into_any_element()
+        })
 }

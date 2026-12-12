@@ -53,27 +53,12 @@ fn window_button(
     b
 }
 
-pub fn titlebar(app: &EggspireApp, theme: &EggspireTheme, cx: &mut Context<EggspireApp>) -> Div {
-    let show_inspector = matches!(app.state.active_screen, ActiveScreen::Thread | ActiveScreen::Diff)
-        && !app.state.drafting_new_task;
+pub fn titlebar(theme: &EggspireTheme) -> Div {
     div()
         .flex_shrink_0()
         .h(zpx(TITLEBAR_HEIGHT))
         .flex()
         .items_center()
-        .child(
-            div()
-                .id("titlebar-left")
-                .px(zpx(10.0))
-                .child(
-                    icon_button(theme, "toggle-sidebar", "sidebar", 30.0)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.sidebar_collapsed = !this.state.sidebar_collapsed;
-                            cx.notify();
-                        }))
-                        .test_support(),
-                ),
-        )
         .child(
             div()
                 .id("titlebar-drag")
@@ -82,16 +67,6 @@ pub fn titlebar(app: &EggspireApp, theme: &EggspireTheme, cx: &mut Context<Eggsp
                 .window_control_area(WindowControlArea::Drag)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
         )
-        .children(show_inspector.then(|| {
-            div().px(zpx(6.0)).child(
-                icon_button(theme, "toggle-inspector", "panel-right", 30.0)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.inspector_collapsed = !this.state.inspector_collapsed;
-                        cx.notify();
-                    }))
-                    .test_support(),
-            )
-        }))
         .child(
             window_button(theme, "win-min", "minus", WindowControlArea::Min, false)
                 .on_click(|_, window, _| window.minimize_window()),
@@ -104,6 +79,38 @@ pub fn titlebar(app: &EggspireApp, theme: &EggspireTheme, cx: &mut Context<Eggsp
             window_button(theme, "win-close", "close", WindowControlArea::Close, true)
                 .on_click(|_, window, _| window.remove_window()),
         )
+}
+
+/// Collapse/expand button that lives inside the panel it controls.
+pub fn panel_toggle(
+    theme: &EggspireTheme,
+    which: Drag,
+    cx: &mut Context<EggspireApp>,
+) -> Stateful<Div> {
+    let (id, name) = match which {
+        Drag::Sidebar => ("toggle-sidebar", "sidebar"),
+        Drag::Inspector => ("toggle-inspector", "panel-right"),
+    };
+    icon_button(theme, id, name, 30.0).on_click(cx.listener(move |this, _, _, cx| {
+        match which {
+            Drag::Sidebar => this.state.sidebar_collapsed = !this.state.sidebar_collapsed,
+            Drag::Inspector => this.state.inspector_collapsed = !this.state.inspector_collapsed,
+        }
+        cx.notify();
+    }))
+}
+
+/// Narrow strip left in place of the collapsed right panel, holding its toggle.
+pub fn inspector_strip(theme: &EggspireTheme, cx: &mut Context<EggspireApp>) -> Div {
+    div()
+        .w(zpx(56.0))
+        .h_full()
+        .flex_shrink_0()
+        .pt(zpx(14.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(panel_toggle(theme, Drag::Inspector, cx).test_support())
 }
 
 /// Narrow icon-only sidebar shown while the full one is collapsed.
@@ -126,8 +133,9 @@ pub fn sidebar_strip(app: &EggspireApp, theme: &EggspireTheme, cx: &mut Context<
         .flex_col()
         .items_center()
         .gap(zpx(4.0))
+        .child(panel_toggle(theme, Drag::Sidebar, cx).mb(zpx(8.0)).test_support())
         .child(
-            item("strip-search", "list", false)
+            item("strip-search", "search", false)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
                 .test_support(),
         )

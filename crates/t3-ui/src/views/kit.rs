@@ -8,7 +8,7 @@ use crate::assets::icon;
 use crate::state::ActiveScreen;
 use crate::theme::{BUTTON_RADIUS, EggspireTheme, PANEL_RADIUS, SIDEBAR_WIDTH};
 use gpui_kit::{
-    AnyElement, Context, Div, ElementId, FontWeight, InteractiveElement,
+    AnyElement, Context, Div, ElementId, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, div,
     px, svg,
 };
@@ -260,11 +260,22 @@ pub fn sidebar(app: &EggspireApp, theme: &EggspireTheme, cx: &mut Context<Eggspi
         .flex_col()
         .gap(zpx(4.0))
         .child(
-            div().px(zpx(10.0)).pt(zpx(5.0)).pb(zpx(27.0)).child(
-                line("Eggspire Code")
-                    .text_size(zpx(17.0))
-                    .font_weight(FontWeight::SEMIBOLD),
-            ),
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(zpx(30.0))
+                .mb(zpx(22.0))
+                .pl(zpx(10.0))
+                .child(
+                    line("Eggspire Code")
+                        .text_size(zpx(17.0))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    crate::views::chrome::panel_toggle(theme, crate::app::Drag::Sidebar, cx)
+                        .test_support(),
+                ),
         )
         .child(
             div()
@@ -442,7 +453,12 @@ pub fn bubble(theme: &EggspireTheme, text: impl Into<SharedString>, bg: gpui_kit
 }
 
 /// A side panel: title bar (no rule) on the softer surface.
-pub fn side_panel(theme: &EggspireTheme, width: f32, title: impl Into<SharedString>) -> Div {
+pub fn side_panel(
+    theme: &EggspireTheme,
+    width: f32,
+    title: impl Into<SharedString>,
+    action: impl IntoElement,
+) -> Div {
     div()
         .w(zpx(width))
         .h_full()
@@ -460,14 +476,18 @@ pub fn side_panel(theme: &EggspireTheme, width: f32, title: impl Into<SharedStri
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .px(zpx(24.0))
+                .pl(zpx(24.0))
+                .pr(zpx(14.0))
+                .gap(zpx(8.0))
                 .child(
                     line(title)
+                        .flex_1()
                         .line_height(zpx(28.0))
                         .text_size(zpx(20.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .truncate(),
-                ),
+                )
+                .child(action),
         )
 }
 

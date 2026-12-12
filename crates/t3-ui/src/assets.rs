@@ -20,6 +20,7 @@ fn icon_body(name: &str) -> Option<&'static str> {
         "gear" => r#"<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>"#,
         "close" => r#"<path d="M6 6l12 12M18 6L6 18"/>"#,
         "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
+        "search" => r#"<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>"#,
         "chevron" => r#"<path d="M7 10l5 5 5-5"/>"#,
         "sidebar" => r#"<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M10 5v14"/>"#,
         "panel-right" => r#"<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M14 5v14"/>"#,

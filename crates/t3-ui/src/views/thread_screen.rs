@@ -65,11 +65,13 @@ pub fn render_thread_screen(
     let is_split = split_id.is_some();
     let right = match split_id {
         Some(id) => Some(split_pane(app, &id, theme, cx).into_any_element()),
-        None if app.state.inspector_collapsed => None,
+        None if app.state.inspector_collapsed => {
+            Some(crate::views::chrome::inspector_strip(theme, cx).into_any_element())
+        }
         None => Some(inspector(app, &detail, &active_id, theme, cx).into_any_element()),
     };
-    let gap = if is_split || right.is_none() {
-        div().w(zpx(if right.is_some() { PANEL_GAP } else { 0.0 })).flex_shrink_0().into_any_element()
+    let gap = if is_split || app.state.inspector_collapsed {
+        div().w(zpx(PANEL_GAP)).flex_shrink_0().into_any_element()
     } else {
         crate::views::chrome::resize_handle("resize-inspector", crate::app::Drag::Inspector, cx)
             .into_any_element()
@@ -333,7 +335,13 @@ fn inspector(
         body = body.child(term.child(Input::new(&app.terminal_input).id("input-terminal")).test_support());
     }
 
-    side_panel(theme, app.state.inspector_width, title).child(body)
+    side_panel(
+        theme,
+        app.state.inspector_width,
+        title,
+        crate::views::chrome::panel_toggle(theme, crate::app::Drag::Inspector, cx).test_support(),
+    )
+    .child(body)
 }
 
 fn split_pane(
