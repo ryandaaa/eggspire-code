@@ -1,0 +1,94 @@
+name: build-deb
+
+on:
+  push:
+    branches: [main, "ryanda/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system libraries (GPUI)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake clang \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
+            libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev \
+            libssl-dev libdbus-1-dev libasound2-dev libgit2-dev libzstd-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release -p t3-ui --bin eggspire-code
+
+      - name: Package .deb
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb -p t3-ui --no-build --output dist/
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eggspire-code-deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+  # Runs the full suite incl. live-server tests; needs repo secret T3CODE_TOKEN
+  # (read access to t3code-cleaned). Skipped when the secret is absent.
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      HAS_TOKEN: ${{ secrets.T3CODE_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          path: eggspire-code
+      - uses: actions/checkout@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          repository: ryandaaa/t3code-cleaned
+          token: ${{ secrets.T3CODE_TOKEN }}
+          path: t3code-cleaned
+      - uses: actions/setup-node@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          node-version: "26.14.0"
+      - name: Build server
+        if: env.HAS_TOKEN == 'true'
+        working-directory: t3code-cleaned
+        run: |
+          npm i -g vite-plus
+          vp i
+          vp run --filter t3 build
+      - name: Install system libraries
+        if: env.HAS_TOKEN == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake clang git \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
+            libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev \
+            libssl-dev libdbus-1-dev libasound2-dev libgit2-dev libzstd-dev
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.HAS_TOKEN == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: env.HAS_TOKEN == 'true'
+        with:
+          workspaces: eggspire-code
+      - name: cargo test
+        if: env.HAS_TOKEN == 'true'
+        working-directory: eggspire-code
+        run: cargo test --workspace
