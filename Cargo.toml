@@ -30,6 +30,7 @@ clap = { version = "4", features = ["derive"] }
 alacritty_terminal = "0.26"
 notify-rust = "4"
 keyring = "3"
+libc = "0.2"
 gpui-kit = "0.13.0"
 t3-proto = { path = "crates/t3-proto" }
 t3-client = { path = "crates/t3-client" }

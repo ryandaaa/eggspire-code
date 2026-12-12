@@ -12,9 +12,37 @@ env:
 jobs:
   deb:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: eggspire-code
+
+      # Public repo, no token needed. Same branch as the client, as the README says.
+      - uses: actions/checkout@v4
+        with:
+          repository: ryandaaa/t3code-cleaned
+          path: t3code-cleaned
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.14.0"
+
+      - name: Build server
+        working-directory: t3code-cleaned
+        run: |
+          npm i -g vite-plus
+          vp i
+          vp run --filter t3 build
+
+      - name: Stage bundled server and Node
+        run: |
+          pnpm --dir t3code-cleaned --filter t3 deploy --prod --legacy "$PWD/stage/server"
+          find stage/server -name '*.map' -delete
+          NODE_ROOT="$(dirname "$(dirname "$(command -v node)")")"
+          mkdir -p stage/node/bin
+          cp "$NODE_ROOT/bin/node" stage/node/bin/node
+          du -sh stage/*
 
       - name: Install system libraries (GPUI)
         run: |
@@ -27,19 +55,40 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: eggspire-code
 
       - name: Build release binary
+        working-directory: eggspire-code
         run: cargo build --release -p t3-ui --bin eggspire-code
 
       - name: Package .deb
         run: |
-          cargo install cargo-deb --locked
-          cargo deb -p t3-ui --no-build --output dist/
+          VERSION="$(grep -m1 '^version' eggspire-code/Cargo.toml | cut -d'"' -f2)"
+          PKG=pkg
+          install -Dm755 eggspire-code/target/release/eggspire-code "$PKG/usr/bin/eggspire-code"
+          mkdir -p "$PKG/usr/lib/eggspire-code" "$PKG/DEBIAN"
+          cp -a stage/server stage/node "$PKG/usr/lib/eggspire-code/"
+          cat > "$PKG/DEBIAN/control" <<CTL
+          Package: eggspire-code
+          Version: $VERSION
+          Architecture: amd64
+          Maintainer: Eggspire Code <noreply@users.noreply.github.com>
+          Section: devel
+          Priority: optional
+          Depends: libc6, git, libxkbcommon-x11-0, libvulkan1, libfontconfig1
+          Description: Eggspire Code desktop client with bundled t3 server
+           Native GPUI client. Starts its own local t3 server when opened.
+          CTL
+          sed -i 's/^          //' "$PKG/DEBIAN/control"
+          mkdir -p dist
+          dpkg-deb -Zzstd -z9 --root-owner-group --build "$PKG" "dist/eggspire-code_${VERSION}_amd64.deb"
           dpkg-deb --info dist/*.deb
-          dpkg-deb --contents dist/*.deb
+          ls -lh dist
 
       - uses: actions/upload-artifact@v4
         with:
           name: eggspire-code-deb
           path: dist/*.deb
           if-no-files-found: error
+          compression-level: 0

@@ -5,6 +5,7 @@
 //! thread, fetches diffs when a turn finishes, raises desktop notifications for approvals and
 //! reports back with [`UiEvent`]s. It reconnects by itself after the server restarts.
 
+use crate::local_server::LocalServer;
 use crate::state::{UiEvent, UiRpcIntent};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -23,6 +24,16 @@ pub fn spawn_bridge(
     store: ClientStateStore,
     credentials: CredentialStore,
     initial: Option<SavedConnection>,
+) -> (Sender<UiRpcIntent>, Receiver<UiEvent>) {
+    spawn_bridge_with_local(store, credentials, initial, None)
+}
+
+/// Like [`spawn_bridge`], but first starts the bundled server when `local` is given.
+pub fn spawn_bridge_with_local(
+    store: ClientStateStore,
+    credentials: CredentialStore,
+    initial: Option<SavedConnection>,
+    local: Option<LocalServer>,
 ) -> (Sender<UiRpcIntent>, Receiver<UiEvent>) {
     let (intent_tx, intent_rx) = std::sync::mpsc::channel::<UiRpcIntent>();
     let (event_tx, event_rx) = std::sync::mpsc::channel::<UiEvent>();
@@ -49,7 +60,25 @@ pub fn spawn_bridge(
                 credentials,
                 events: event_tx,
                 session: None,
+                local_child: None,
             };
+            let mut initial = initial;
+            if let Some(local) = local {
+                let _ = bridge
+                    .events
+                    .send(UiEvent::ConnectionLabel("Menyalakan server lokal…".to_string()));
+                match local.start().await {
+                    Ok((child, conn)) => {
+                        let _ = bridge.credentials.save_connection(conn.clone());
+                        bridge.local_child = Some(child);
+                        initial = Some(conn);
+                    }
+                    Err(e) => notice(
+                        &bridge.events,
+                        format!("Server lokal gagal menyala: {}", short_err(&e)),
+                    ),
+                }
+            }
             if let Some(conn) = initial {
                 bridge.connect(conn).await;
             }
@@ -86,6 +115,7 @@ struct Bridge {
     credentials: CredentialStore,
     events: Sender<UiEvent>,
     session: Option<Session>,
+    local_child: Option<tokio::process::Child>,
 }
 
 fn notice(events: &Sender<UiEvent>, text: impl Into<String>) {

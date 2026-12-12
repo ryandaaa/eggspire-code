@@ -1,5 +1,6 @@
 use gpui_kit::{AppContext, TaskExt, WindowBounds, WindowOptions, px, size};
 use t3_client::{ClientStateStore, CredentialStore, SavedConnection};
+use t3_ui::local_server::LocalServer;
 use t3_ui::{AppState, EggspireApp, bridge};
 
 fn main() {
@@ -23,16 +24,25 @@ fn main() {
             bearer_token: token,
             environment_id: None,
         });
-    let initial = from_env.or_else(|| {
-        credentials
-            .load_active()
-            .ok()
-            .flatten()
-            .filter(|c| !c.bearer_token.is_empty())
-    });
+    let saved = credentials
+        .load_active()
+        .ok()
+        .flatten()
+        .filter(|c| !c.bearer_token.is_empty());
+    // The bundled server runs unless an env override or a saved remote connection is in use.
+    let local = if from_env.is_some()
+        || saved.as_ref().is_some_and(|c| !LocalServer::is_local_url(&c.server_url))
+    {
+        None
+    } else {
+        LocalServer::find()
+    };
+    let initial = if local.is_some() { None } else { from_env.or(saved) };
 
     let mut state = AppState::new(store.clone(), None);
-    if let Some(conn) = &initial {
+    if local.is_some() {
+        state.connection_label = "Menyalakan server lokal…".to_string();
+    } else if let Some(conn) = &initial {
         state.server_url = conn.server_url.clone();
         state.connection_label = format!("Menghubungkan ke {}…", conn.server_url);
     } else {
@@ -42,7 +52,7 @@ fn main() {
         state.connection_label =
             "Pratinjau lokal · tempel Pairing URL di Pengaturan untuk terhubung".to_string();
     }
-    let (tx, rx) = bridge::spawn_bridge(store, credentials, initial);
+    let (tx, rx) = bridge::spawn_bridge_with_local(store, credentials, initial, local);
     state.rpc_tx = Some(tx);
     state.ui_rx = Some(rx);
 

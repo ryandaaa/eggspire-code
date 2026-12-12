@@ -7257,7 +7257,9 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "dirs 6.0.0",
  "gpui-kit",
+ "libc",
  "serde",
  "serde_json",
  "t3-client",

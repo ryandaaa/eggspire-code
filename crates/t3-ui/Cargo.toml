@@ -17,6 +17,8 @@ anyhow.workspace = true
 alacritty_terminal.workspace = true
 gpui-kit.workspace = true
 serde.workspace = true
+dirs.workspace = true
+libc.workspace = true
 serde_json.workspace = true
 t3-client.workspace = true
 t3-proto.workspace = true
@@ -26,14 +28,3 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 gpui-kit = { version = "0.13.0", features = ["test-support"] }
-
-[package.metadata.deb]
-name = "eggspire-code"
-maintainer = "Eggspire Code <noreply@users.noreply.github.com>"
-section = "devel"
-priority = "optional"
-extended-description = "Desktop client (Rust + GPUI) for t3code servers."
-depends = "$auto, libxkbcommon-x11-0, libvulkan1, libfontconfig1"
-assets = [
-    ["target/release/eggspire-code", "usr/bin/", "755"],
-]
