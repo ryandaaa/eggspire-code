@@ -65,10 +65,22 @@ pub fn render_thread_screen(
     let is_split = split_id.is_some();
     let right = match split_id {
         Some(id) => Some(split_pane(app, &id, theme, cx).into_any_element()),
-        None if app.state.inspector_collapsed => {
-            Some(crate::views::chrome::inspector_strip(theme, cx).into_any_element())
+        None => {
+            let inner = if app.state.inspector_collapsed && app.inspector_visual <= 120.0 {
+                crate::views::chrome::inspector_strip(theme, cx).into_any_element()
+            } else {
+                inspector(app, &detail, &active_id, theme, cx).into_any_element()
+            };
+            Some(
+                div()
+                    .h_full()
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .w(zpx(app.inspector_visual))
+                    .child(inner)
+                    .into_any_element(),
+            )
         }
-        None => Some(inspector(app, &detail, &active_id, theme, cx).into_any_element()),
     };
     let gap = if is_split || app.state.inspector_collapsed {
         div().w(zpx(PANEL_GAP)).flex_shrink_0().into_any_element()

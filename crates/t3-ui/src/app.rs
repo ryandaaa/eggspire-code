@@ -56,6 +56,9 @@ pub struct EggspireApp {
     pub drag: Option<Drag>,
     /// Sidebar width actually drawn this frame; eases toward the target on collapse/expand.
     sidebar_visual: f32,
+    /// Same for the right panel; read by the thread and diff screens.
+    pub inspector_visual: f32,
+    inspector_frame: Option<std::time::Instant>,
     sidebar_frame: Option<std::time::Instant>,
     applied_theme: Option<crate::theme::ThemeMode>,
 }
@@ -135,6 +138,8 @@ impl EggspireApp {
             main_hint_short: false,
             drag: None,
             sidebar_visual: crate::theme::SIDEBAR_WIDTH,
+            inspector_visual: 360.0,
+            inspector_frame: None,
             sidebar_frame: None,
             applied_theme: None,
             split_input,
@@ -530,6 +535,19 @@ impl Render for EggspireApp {
                 "Lanjutkan perintah. @ untuk file, / untuk command"
             };
             self.main_input.update(cx, |s, cx| s.set_placeholder(hint, window, cx));
+        }
+
+        let inspector_target =
+            if self.state.inspector_collapsed { 56.0 } else { self.state.inspector_width };
+        let now = std::time::Instant::now();
+        let dt = self.inspector_frame.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(0.0).min(0.05);
+        if self.drag == Some(Drag::Inspector) || (self.inspector_visual - inspector_target).abs() < 0.5 {
+            self.inspector_visual = inspector_target;
+            self.inspector_frame = None;
+        } else {
+            self.inspector_visual += (inspector_target - self.inspector_visual) * (1.0 - (-dt / 0.055).exp());
+            self.inspector_frame = Some(now);
+            window.request_animation_frame();
         }
 
         let body = match self.state.active_screen {

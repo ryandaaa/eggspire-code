@@ -205,9 +205,16 @@ pub fn render_diff_screen(
             crate::views::chrome::resize_handle("resize-inspector", crate::app::Drag::Inspector, cx)
                 .into_any_element()
         })
-        .child(if app.state.inspector_collapsed {
-            crate::views::chrome::inspector_strip(theme, cx).into_any_element()
-        } else {
-            right.into_any_element()
-        })
+        .child(
+            div()
+                .h_full()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .w(zpx(app.inspector_visual))
+                .child(if app.state.inspector_collapsed && app.inspector_visual <= 120.0 {
+                    crate::views::chrome::inspector_strip(theme, cx).into_any_element()
+                } else {
+                    right.into_any_element()
+                }),
+        )
 }
