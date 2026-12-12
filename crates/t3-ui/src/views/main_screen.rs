@@ -1,5 +1,6 @@
 //! Daftar kerja: what needs the user, what is ready to review, and a fold
 //! for what finished today. Running threads live in the sidebar.
+use crate::theme::zpx;
 
 use crate::app::EggspireApp;
 use crate::assets::icon;
@@ -23,7 +24,12 @@ pub fn render_main_screen(
         .test_support()
         .into_any_element();
 
-    let mut content = body("work-list");
+    let mut content = body("work-list").child(
+        div()
+            .w_full()
+            .max_w(zpx(860.0))
+            .child(crate::views::composer::composer(app, false, "", false, true, theme, cx)),
+    );
 
     if needs_you.is_empty() && ready_review.is_empty() {
         let text = if !app.state.live && app.state.store.threads().is_empty() {
@@ -33,7 +39,7 @@ pub fn render_main_screen(
         };
         content = content.child(
             line(text)
-                .text_size(px(14.0))
+                .text_size(zpx(14.0))
                 .text_color(theme.text_secondary),
         );
     }
@@ -59,15 +65,15 @@ pub fn render_main_screen(
     ready = ready.child(
         div()
             .id("toggle-done-today")
-            .mt(px(8.0))
-            .h(px(44.0))
-            .rounded(px(10.0))
+            .mt(zpx(8.0))
+            .h(zpx(44.0))
+            .rounded(zpx(10.0))
             .bg(theme.tile_bg)
             .flex()
             .items_center()
             .justify_between()
-            .px(px(16.0))
-            .text_size(px(14.0))
+            .px(zpx(16.0))
+            .text_size(zpx(14.0))
             .text_color(theme.text_secondary)
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| {
@@ -78,7 +84,7 @@ pub fn render_main_screen(
             .child(
                 svg()
                     .path(icon(if expanded { "minus" } else { "plus" }))
-                    .size(px(16.0))
+                    .size(zpx(16.0))
                     .text_color(theme.text_secondary),
             )
             .test_support(),
@@ -99,7 +105,7 @@ pub fn render_main_screen(
 }
 
 fn group() -> Div {
-    div().flex().flex_col().gap(px(8.0)).max_w(px(820.0))
+    div().flex().flex_col().gap(zpx(8.0)).max_w(zpx(820.0))
 }
 
 /// A row that opens its thread when clicked.

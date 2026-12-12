@@ -1,4 +1,20 @@
-use gpui_kit::{Hsla, rgb};
+use gpui_kit::{Hsla, Pixels, px, rgb};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static ZOOM: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+pub fn zoom() -> f32 {
+    f32::from_bits(ZOOM.load(Ordering::Relaxed))
+}
+
+pub fn set_zoom(z: f32) {
+    ZOOM.store(z.clamp(0.7, 1.6).to_bits(), Ordering::Relaxed);
+}
+
+/// A pixel size scaled by the user's zoom level.
+pub fn zpx(v: f32) -> Pixels {
+    px(v * zoom())
+}
 
 /// Eggspire Code uses Onest everywhere (including diff/code, per HANDOFF.md §9c).
 pub const FONT_FAMILY: &str = "Onest";
@@ -58,6 +74,8 @@ pub struct EggspireTheme {
     pub tile_bg: Hsla,
     pub text_faint: Hsla,
     pub icon: Hsla,
+    pub input_bg: Hsla,
+    pub input_border: Hsla,
 }
 
 impl EggspireTheme {
@@ -94,6 +112,8 @@ impl EggspireTheme {
             tile_bg: rgb(0xf5f5f5).into(),
             text_faint: rgb(0xa3a3a3).into(),
             icon: rgb(0x404040).into(),
+            input_bg: rgb(0xffffff).into(),
+            input_border: rgb(0xb8b8b8).into(),
         }
     }
 
@@ -123,6 +143,8 @@ impl EggspireTheme {
             tile_bg: rgb(0x18181b).into(),
             text_faint: rgb(0x5f5f66).into(),
             icon: rgb(0xb4b4bb).into(),
+            input_bg: rgb(0x1f1f23).into(),
+            input_border: rgb(0x4a4a52).into(),
         }
     }
 }

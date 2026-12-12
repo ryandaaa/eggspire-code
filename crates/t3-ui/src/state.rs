@@ -4,7 +4,7 @@ use t3_client::{ClientStateStore, TerminalBuffer};
 use t3_proto::{
     AcpRegistryAgent, ChangedFileStat, CheckpointEntry, MessageRole, ModelSelection,
     PendingApproval, PendingRuntimeRequestSummary, ProjectShell, ProviderModel,
-    RUNTIME_MODES, ServerConfigSnapshot, ServerProvider, SubagentSummary, ThreadDetailState,
+    ServerConfigSnapshot, ServerProvider, SubagentSummary, ThreadDetailState,
     ThreadMessage, ThreadShell, WorkStatusGroup, parse_unified_diff, runtime_mode_label,
 };
 
@@ -27,8 +27,7 @@ pub enum UiRpcIntent {
     LaunchThread {
         project_id: String,
         title: String,
-        provider: String,
-        model: String,
+        selection: ModelSelection,
         runtime_mode: String,
         branch: Option<String>,
         base_ref: String,
@@ -44,7 +43,8 @@ pub enum UiRpcIntent {
     RollbackCheckpoint { thread_id: String, scope_id: String, checkpoint_id: String },
     CommitThread { thread_id: String, worktree_path: String, message: String },
     SetRuntimeMode { thread_id: String, runtime_mode: String },
-    SetModel { thread_id: String, provider: String, model: String },
+    SetModel { thread_id: String, selection: ModelSelection },
+    SearchFiles { cwd: String, query: String },
     TerminalOpen { thread_id: String, cwd: String },
     TerminalWrite { thread_id: String, data: String },
     SearchAcpRegistry { query: String },
@@ -67,9 +67,27 @@ pub enum UiEvent {
     /// Raw terminal bytes for the thread's terminal.
     TerminalOutput { thread_id: String, data: String },
     TerminalReset { thread_id: String },
+    FileResults(Vec<String>),
     Usage(String),
     Storage(String),
     Log(String),
+}
+
+/// Which composer dropdown is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    Model,
+    Effort,
+    Perm,
+}
+
+/// An open `@` (files) or `/` (commands) helper under the composer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Completion {
+    pub trigger: char,
+    pub query: String,
+    /// Byte offset where the trigger character starts.
+    pub start: usize,
 }
 
 /// One choosable model: provider instance, model slug and a display label.
@@ -107,6 +125,18 @@ pub struct AppState {
     /// Model slug (`claude-sonnet-4-5`, `default`, ...).
     pub selected_model_name: String,
     pub permission_mode: String,
+    /// Chosen reasoning-effort choice id; `None` means the model's default.
+    pub selected_effort: Option<String>,
+    pub menu: Option<Menu>,
+    /// Set when a click outside just closed a menu, so its own trigger does not reopen it.
+    pub menu_dismissed: Option<(Menu, std::time::Instant)>,
+    pub sidebar_collapsed: bool,
+    pub inspector_collapsed: bool,
+    pub sidebar_width: f32,
+    pub inspector_width: f32,
+    /// Result of the last `@` file search on the server.
+    pub file_results: Vec<String>,
+    pub completion_sel: usize,
     /// Branch name for the next new task (empty: derived from the title).
     pub new_task_branch: String,
 
@@ -148,6 +178,7 @@ pub struct AppState {
 
 fn demo_model(slug: &str, name: &str) -> ProviderModel {
     ProviderModel {
+        capabilities: None,
         slug: slug.to_string(),
         name: name.to_string(),
         is_custom: false,
@@ -255,6 +286,15 @@ impl AppState {
             selected_model_provider: "claudeAgent".to_string(),
             selected_model_name: "default".to_string(),
             permission_mode: "approval-required".to_string(),
+            selected_effort: None,
+            menu: None,
+            menu_dismissed: None,
+            sidebar_collapsed: false,
+            inspector_collapsed: false,
+            sidebar_width: crate::theme::SIDEBAR_WIDTH,
+            inspector_width: crate::theme::SPLIT_PANEL_WIDTH.min(380.0),
+            file_results: Vec::new(),
+            completion_sel: 0,
             new_task_branch: String::new(),
             selected_diff_file: None,
             selected_checkpoint_id: None,
@@ -343,6 +383,7 @@ impl AppState {
                     self.terminal_buffer.clear();
                 }
             }
+            UiEvent::FileResults(files) => self.file_results = files,
             UiEvent::Usage(text) => self.usage_summary = text,
             UiEvent::Storage(text) => self.storage_summary = text,
             UiEvent::Log(line) => self.log(line),
@@ -638,8 +679,7 @@ impl AppState {
         self.emit(UiRpcIntent::LaunchThread {
             project_id,
             title,
-            provider: self.selected_model_provider.clone(),
-            model: self.selected_model_name.clone(),
+            selection: self.model_selection(),
             runtime_mode: self.permission_mode.clone(),
             branch: Some(branch),
             base_ref: "HEAD".to_string(),
@@ -838,13 +878,9 @@ impl AppState {
         }
     }
 
-    pub fn cycle_permission_mode(&mut self) {
-        let idx = RUNTIME_MODES
-            .iter()
-            .position(|m| *m == self.permission_mode)
-            .map(|i| (i + 1) % RUNTIME_MODES.len())
-            .unwrap_or(0);
-        self.permission_mode = RUNTIME_MODES[idx].to_string();
+    pub fn set_permission_mode(&mut self, mode: &str) {
+        self.permission_mode = mode.to_string();
+        self.menu = None;
         if let Some(tid) = self.active_thread_id.clone().filter(|_| !self.drafting_new_task) {
             if let Some(mut detail) = self.store.thread_detail(&tid) {
                 detail.shell.runtime_mode = self.permission_mode.clone();
@@ -855,35 +891,141 @@ impl AppState {
                 runtime_mode: self.permission_mode.clone(),
             });
         }
-        self.status_notice = Some(format!("Mode izin: {}", self.permission_label()));
     }
 
-    pub fn cycle_model(&mut self) {
-        let choices = self.model_choices();
-        if choices.is_empty() {
-            self.status_notice = Some("Server belum punya provider yang siap".to_string());
-            return;
+    pub fn model_selection(&self) -> ModelSelection {
+        let sel = ModelSelection::new(&self.selected_model_provider, &self.selected_model_name);
+        match (self.effort_option(), &self.selected_effort) {
+            (Some(opt), Some(id)) if opt.choices.iter().any(|c| &c.id == id) => {
+                sel.with_option(&opt.option_id, id)
+            }
+            _ => sel,
         }
-        let idx = choices
-            .iter()
-            .position(|c| c.provider == self.selected_model_provider && c.model == self.selected_model_name)
-            .map(|i| (i + 1) % choices.len())
-            .unwrap_or(0);
-        let next = choices[idx].clone();
-        self.selected_model_provider = next.provider.clone();
-        self.selected_model_name = next.model.clone();
+    }
+
+    fn push_selection(&mut self) {
         if let Some(tid) = self.active_thread_id.clone().filter(|_| !self.drafting_new_task) {
+            let selection = self.model_selection();
             if let Some(mut detail) = self.store.thread_detail(&tid) {
-                detail.shell.model_selection = ModelSelection::new(&next.provider, &next.model);
+                detail.shell.model_selection = selection.clone();
                 self.store.upsert_thread_detail(detail);
             }
-            self.emit(UiRpcIntent::SetModel {
-                thread_id: tid,
-                provider: next.provider,
-                model: next.model,
-            });
+            self.emit(UiRpcIntent::SetModel { thread_id: tid, selection });
         }
-        self.status_notice = Some(format!("Model: {}", next.label));
+    }
+
+    pub fn set_model(&mut self, provider: &str, model: &str) {
+        self.selected_model_provider = provider.to_string();
+        self.selected_model_name = model.to_string();
+        self.selected_effort = None;
+        self.menu = None;
+        self.push_selection();
+    }
+
+    pub fn set_effort(&mut self, choice_id: &str) {
+        self.selected_effort = Some(choice_id.to_string());
+        self.menu = None;
+        self.push_selection();
+    }
+
+    /// Reasoning options of the selected model, when it has any.
+    pub fn effort_option(&self) -> Option<t3_proto::EffortOption> {
+        self.store
+            .config()
+            .providers
+            .iter()
+            .find(|p| p.instance_id == self.selected_model_provider)?
+            .models
+            .iter()
+            .find(|m| m.slug == self.selected_model_name)?
+            .effort_option()
+    }
+
+    /// Label of the active reasoning choice (explicit pick, else the model default).
+    pub fn effort_label(&self) -> Option<String> {
+        let opt = self.effort_option()?;
+        let pick = self
+            .selected_effort
+            .as_ref()
+            .and_then(|id| opt.choices.iter().find(|c| &c.id == id))
+            .or_else(|| opt.choices.iter().find(|c| c.is_default))
+            .or_else(|| opt.choices.first())?;
+        Some(pick.label.clone())
+    }
+
+    pub fn dismiss_menu(&mut self) {
+        if let Some(m) = self.menu.take() {
+            self.menu_dismissed = Some((m, std::time::Instant::now()));
+        }
+    }
+
+    pub fn toggle_menu(&mut self, menu: Menu) {
+        let just_closed = self.menu_dismissed.take().is_some_and(|(m, at)| {
+            m == menu && at.elapsed() < std::time::Duration::from_millis(300)
+        });
+        if just_closed {
+            return;
+        }
+        self.menu = if self.menu == Some(menu) { None } else { Some(menu) };
+    }
+
+    pub fn slash_commands(&self) -> Vec<(String, String)> {
+        self.store
+            .config()
+            .providers
+            .iter()
+            .find(|p| p.instance_id == self.selected_model_provider)
+            .map(|p| {
+                p.slash_commands
+                    .iter()
+                    .map(|c| (c.name.clone(), c.description.clone().unwrap_or_default()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The `@`/`/` token being typed at the end of the main composer, if any.
+    pub fn completion(&self) -> Option<Completion> {
+        let text = &self.main_composer;
+        let start = text.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
+        let token = &text[start..];
+        let trigger = token.chars().next()?;
+        let ok = trigger == '@' || (trigger == '/' && start == 0);
+        ok.then(|| Completion { trigger, query: token[1..].to_string(), start })
+    }
+
+    /// Rows for the open helper: `(insert text, hint)`.
+    pub fn completion_items(&self) -> Vec<(String, String)> {
+        let Some(c) = self.completion() else { return Vec::new() };
+        if c.trigger == '@' {
+            return self.file_results.iter().take(8).map(|f| (f.clone(), String::new())).collect();
+        }
+        let q = c.query.to_lowercase();
+        self.slash_commands()
+            .into_iter()
+            .filter(|(n, _)| n.to_lowercase().contains(&q))
+            .take(8)
+            .collect()
+    }
+
+    /// Text of the composer after picking helper row `idx`.
+    pub fn apply_completion(&self, idx: usize) -> Option<String> {
+        let c = self.completion()?;
+        let (insert, _) = self.completion_items().into_iter().nth(idx)?;
+        Some(format!("{}{}{} ", &self.main_composer[..c.start], c.trigger, insert))
+    }
+
+    pub fn request_file_search(&self) {
+        let Some(c) = self.completion().filter(|c| c.trigger == '@') else { return };
+        let cwd = self
+            .active_project_id
+            .as_ref()
+            .and_then(|id| self.store.projects().into_iter().find(|p| &p.id == id))
+            .or_else(|| self.store.projects().into_iter().next())
+            .map(|p| p.workspace_root);
+        if let Some(cwd) = cwd {
+            self.emit(UiRpcIntent::SearchFiles { cwd, query: c.query });
+        }
     }
 
     pub fn toggle_terminal(&mut self) {
@@ -1056,6 +1198,7 @@ impl AppState {
         self.store.set_config(ServerConfigSnapshot {
             providers: vec![
                 ServerProvider {
+                    slash_commands: vec![],
                     instance_id: "claudeAgent".to_string(),
                     driver: "claudeAgent".to_string(),
                     display_name: Some("Claude".to_string()),
@@ -1068,6 +1211,7 @@ impl AppState {
                     models: vec![demo_model("claude-sonnet-4-5", "Claude Sonnet 4.5"), demo_model("claude-opus-4-1", "Claude Opus 4.1")],
                 },
                 ServerProvider {
+                    slash_commands: vec![],
                     instance_id: "codex".to_string(),
                     driver: "codex".to_string(),
                     display_name: Some("Codex".to_string()),
@@ -1080,6 +1224,7 @@ impl AppState {
                     models: vec![demo_model("gpt-5.3-codex", "GPT-5.3 Codex")],
                 },
                 ServerProvider {
+                    slash_commands: vec![],
                     instance_id: "kiro".to_string(),
                     driver: "kiro".to_string(),
                     display_name: Some("Kiro".to_string()),
@@ -1390,7 +1535,7 @@ mod tests {
         state.send_composer(false);
         assert_eq!(state.store.thread_detail("t-auth").unwrap().messages.len(), before);
         state.respond_approval("t-auth", "accept");
-        state.cycle_permission_mode();
+        state.set_permission_mode("auto-accept-edits");
         let intents: Vec<UiRpcIntent> = rx.try_iter().collect();
         assert!(intents.iter().any(|i| matches!(i, UiRpcIntent::WatchThread { thread_id } if thread_id == "t-auth")));
         assert!(intents.iter().any(|i| matches!(i, UiRpcIntent::SendMessage { text, .. } if text == "lanjutkan")));
@@ -1404,7 +1549,7 @@ mod tests {
         state.send_composer(false);
         let intents: Vec<UiRpcIntent> = rx.try_iter().collect();
         let launch = intents.iter().find_map(|i| match i {
-            UiRpcIntent::LaunchThread { title, branch, provider, .. } => Some((title.clone(), branch.clone(), provider.clone())),
+            UiRpcIntent::LaunchThread { title, branch, selection, .. } => Some((title.clone(), branch.clone(), selection.provider.clone())),
             _ => None,
         });
         let (title, branch, provider) = launch.expect("launch intent");

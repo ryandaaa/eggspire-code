@@ -1,3 +1,6 @@
+use crate::theme::zpx;
+pub mod chrome;
+pub mod composer;
 pub mod diff_screen;
 pub mod kit;
 pub mod main_screen;
@@ -24,11 +27,11 @@ pub fn ghost_button<V: 'static>(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .px(px(8.0))
-        .py(px(5.0))
-        .rounded(px(BUTTON_RADIUS))
+        .px(zpx(8.0))
+        .py(zpx(5.0))
+        .rounded(zpx(BUTTON_RADIUS))
         .text_color(theme.text_secondary)
-        .text_size(px(13.0))
+        .text_size(zpx(13.0))
         .font_family(FONT_FAMILY)
         .cursor_pointer()
         .hover(|s| s.bg(theme.active_bg).text_color(theme.text))
@@ -55,11 +58,11 @@ pub fn single_line_thread_header(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(zpx(6.0))
         .min_w_0()
         .overflow_hidden()
         .font_family(FONT_FAMILY)
-        .text_size(px(16.0))
+        .text_size(zpx(16.0))
         .child(
             div()
                 .text_color(theme.text)

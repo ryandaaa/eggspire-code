@@ -65,6 +65,16 @@ pub struct ServerProvider {
     pub message: Option<String>,
     #[serde(default)]
     pub models: Vec<ProviderModel>,
+    #[serde(default)]
+    pub slash_commands: Vec<ProviderSlashCommand>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProviderSlashCommand {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -87,6 +97,50 @@ pub struct ProviderModel {
     pub name: String,
     #[serde(default)]
     pub is_custom: bool,
+    #[serde(default)]
+    pub capabilities: Option<Value>,
+}
+
+/// One value of a model's reasoning-effort option.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffortChoice {
+    pub id: String,
+    pub label: String,
+    pub is_default: bool,
+}
+
+/// A model's reasoning-effort option (`optionDescriptors` entry with id `effort`/`reasoningEffort`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffortOption {
+    pub option_id: String,
+    pub choices: Vec<EffortChoice>,
+}
+
+impl ProviderModel {
+    pub fn effort_option(&self) -> Option<EffortOption> {
+        let descriptors = self.capabilities.as_ref()?.get("optionDescriptors")?.as_array()?;
+        let d = descriptors.iter().find(|d| {
+            matches!(d.get("id").and_then(Value::as_str), Some("effort" | "reasoningEffort"))
+        })?;
+        let choices: Vec<EffortChoice> = d
+            .get("options")?
+            .as_array()?
+            .iter()
+            .filter_map(|o| {
+                let id = o.get("id")?.as_str()?.to_string();
+                let label = o.get("label").and_then(Value::as_str).unwrap_or(&id).to_string();
+                Some(EffortChoice {
+                    id,
+                    label,
+                    is_default: o.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
+                })
+            })
+            .collect();
+        (!choices.is_empty()).then(|| EffortOption {
+            option_id: d.get("id").and_then(Value::as_str).unwrap_or("effort").to_string(),
+            choices,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -140,6 +194,11 @@ impl ModelSelection {
             model: model.into(),
             options: None,
         }
+    }
+
+    pub fn with_option(mut self, id: &str, value: &str) -> Self {
+        self.options = Some(serde_json::json!([{ "id": id, "value": value }]));
+        self
     }
 }
 

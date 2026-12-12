@@ -1,5 +1,6 @@
 //! Pengaturan from the target image: the server pairing field and the theme,
 //! plus the project field the app needs to add a repo. Ctrl K palette below.
+use crate::theme::zpx;
 
 use crate::app::EggspireApp;
 use crate::theme::ThemeMode;
@@ -15,13 +16,13 @@ use gpui_kit::{
 fn field(theme: &EggspireTheme, input: &Entity<InputState>, id: &'static str) -> Div {
     div()
         .flex_1()
-        .h(px(40.0))
-        .rounded(px(8.0))
+        .h(zpx(40.0))
+        .rounded(zpx(8.0))
         .bg(theme.tile_bg)
-        .px(px(4.0))
+        .px(zpx(4.0))
         .flex()
         .items_center()
-        .text_size(px(14.0))
+        .text_size(zpx(14.0))
         .child(Input::new(input).id(id).appearance(false))
 }
 
@@ -33,12 +34,12 @@ pub fn render_settings_screen(
     let server = div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(zpx(12.0))
         .child(section_title(theme, "Server"))
         .child(
             div()
                 .flex()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .child(field(theme, &app.pairing_input, "input-pairing"))
                 .child(
                     btn_solid(theme, "btn-pair", "Hubungkan", None)
@@ -50,12 +51,12 @@ pub fn render_settings_screen(
     let project = div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(zpx(12.0))
         .child(section_title(theme, "Project"))
         .child(
             div()
                 .flex()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .child(field(theme, &app.project_path_input, "input-project-path"))
                 .child(
                     btn_outline(theme, "btn-add-project", "Tambah", None)
@@ -76,30 +77,70 @@ pub fn render_settings_screen(
     let look = div()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(zpx(4.0))
         .child(section_title(theme, "Tampilan"))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(16.0))
-                .py(px(14.0))
-                .child(line("Tema").flex_1().text_size(px(15.0)))
+                .gap(zpx(16.0))
+                .py(zpx(14.0))
+                .child(line("Tema").flex_1().text_size(zpx(15.0)))
                 .child(
                     div()
                         .flex()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(pick("btn-theme-light", "Terang", light, ThemeMode::Light))
                         .child(pick("btn-theme-dark", "Gelap", !light, ThemeMode::Dark)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(16.0))
+                .py(zpx(14.0))
+                .child(line("Zoom").flex_1().text_size(zpx(15.0)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(8.0))
+                        .child(
+                            btn_outline(theme, "btn-zoom-out", "\u{2212}", None)
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    crate::theme::set_zoom(crate::theme::zoom() - 0.1);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            btn_outline(
+                                theme,
+                                "btn-zoom-reset",
+                                format!("{}%", (crate::theme::zoom() * 100.0).round() as i32),
+                                None,
+                            )
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                crate::theme::set_zoom(1.0);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            btn_outline(theme, "btn-zoom-in", "+", None)
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    crate::theme::set_zoom(crate::theme::zoom() + 0.1);
+                                    cx.notify();
+                                })),
+                        ),
                 ),
         );
 
     let content = body("settings-body").child(
         div()
-            .max_w(px(820.0))
+            .max_w(zpx(820.0))
             .flex()
             .flex_col()
-            .gap(px(28.0))
+            .gap(zpx(28.0))
             .child(server)
             .child(project)
             .child(look),
@@ -119,7 +160,7 @@ pub fn render_search_palette(
     cx: &mut Context<EggspireApp>,
 ) -> impl gpui_kit::IntoElement {
     let matches = app.state.search_results();
-    let mut list = div().flex().flex_col().gap(px(4.0));
+    let mut list = div().flex().flex_col().gap(zpx(4.0));
     for t in matches {
         let tid = t.id.clone();
         list = list.child(
@@ -129,18 +170,18 @@ pub fn render_search_palette(
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(BUTTON_RADIUS))
+                .px(zpx(10.0))
+                .py(zpx(8.0))
+                .rounded(zpx(BUTTON_RADIUS))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.active_bg))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_from_search(&tid, window, cx);
                 }))
-                .child(div().text_size(px(14.0)).text_color(theme.text).truncate().child(t.title.clone()))
+                .child(div().text_size(zpx(14.0)).text_color(theme.text).truncate().child(t.title.clone()))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(zpx(12.0))
                         .text_color(theme.text_muted)
                         .child(format!("{} · {}", t.work_group().label(), t.branch.clone().unwrap_or_default())),
                 )
@@ -151,17 +192,17 @@ pub fn render_search_palette(
     div()
         .id("search-palette-overlay")
         .absolute()
-        .top(px(48.0))
-        .left(px(120.0))
-        .right(px(120.0))
-        .p(px(18.0))
-        .rounded(px(16.0))
+        .top(zpx(48.0))
+        .left(zpx(120.0))
+        .right(zpx(120.0))
+        .p(zpx(18.0))
+        .rounded(zpx(16.0))
         .bg(theme.main_panel_bg)
         .border_1()
         .border_color(theme.border_strong)
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(zpx(12.0))
         .font_family(FONT_FAMILY)
         .child(
             div()

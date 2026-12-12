@@ -1,3 +1,4 @@
+use crate::theme::zpx;
 use crate::state::{ActiveScreen, AppState};
 use crate::theme::{EggspireTheme, FONT_FAMILY, PANEL_GAP};
 use crate::views::{
@@ -10,10 +11,17 @@ use crate::views::{
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
     AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled,
+    KeyDownEvent, MouseButton, MouseMoveEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled,
     Subscription, TestSupportExt, Window, div, px,
 };
 use std::time::Duration;
+
+/// A panel edge being dragged to resize it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drag {
+    Sidebar,
+    Inspector,
+}
 
 /// Which text field an input entity feeds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +53,8 @@ pub struct EggspireApp {
     last_notice: (Option<String>, std::time::Instant),
     _subscriptions: Vec<Subscription>,
     main_hint_short: bool,
+    pub drag: Option<Drag>,
+    applied_theme: Option<crate::theme::ThemeMode>,
 }
 
 impl EggspireApp {
@@ -120,6 +130,8 @@ impl EggspireApp {
             focus_handle: cx.focus_handle(),
             main_input,
             main_hint_short: false,
+            drag: None,
+            applied_theme: None,
             split_input,
             search_input,
             terminal_input,
@@ -177,7 +189,9 @@ impl EggspireApp {
             InputEvent::Change => {
                 match field {
                     Field::MainComposer => {
-                        self.state.main_composer = self.main_input.read(cx).value().to_string()
+                        self.state.main_composer = self.main_input.read(cx).value().to_string();
+                        self.state.completion_sel = 0;
+                        self.state.request_file_search();
                     }
                     Field::SplitComposer => {
                         self.state.split_composer = self.split_input.read(cx).value().to_string()
@@ -210,7 +224,14 @@ impl EggspireApp {
                     return;
                 }
                 match field {
-                    Field::MainComposer => self.send(false, window, cx),
+                    Field::MainComposer => {
+                        if self.state.completion_items().is_empty() {
+                            self.send(false, window, cx)
+                        } else {
+                            let sel = self.state.completion_sel;
+                            self.pick_completion(sel, window, cx)
+                        }
+                    }
                     Field::SplitComposer => self.send(true, window, cx),
                     Field::Search => {
                         if let Some(first) = self.state.search_results().first().cloned() {
@@ -237,6 +258,13 @@ impl EggspireApp {
 
     /// Sends the main or split composer and clears the field once the text was taken.
     pub fn send(&mut self, is_split: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // From the work list the first message starts a new task.
+        if !is_split
+            && self.state.active_screen == ActiveScreen::Main
+            && !self.state.main_composer.trim().is_empty()
+        {
+            self.state.create_new_thread();
+        }
         self.state.send_composer(is_split);
         if is_split {
             if self.state.split_composer.is_empty() {
@@ -246,6 +274,34 @@ impl EggspireApp {
             self.main_input.update(cx, |s, cx| s.set_value("", window, cx));
             self.branch_input.update(cx, |s, cx| s.set_value("", window, cx));
         }
+        cx.notify();
+    }
+
+    pub fn pick_completion(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.state.apply_completion(idx) {
+            self.state.main_composer = text.clone();
+            self.state.completion_sel = 0;
+            self.main_input.update(cx, |s, cx| {
+                s.set_value(text, window, cx);
+                s.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// The "+" button: starts an `@` file mention in the prompt.
+    pub fn start_file_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut text = self.state.main_composer.clone();
+        if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+            text.push(' ');
+        }
+        text.push('@');
+        self.state.main_composer = text.clone();
+        self.state.request_file_search();
+        self.main_input.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+        });
         cx.notify();
     }
 
@@ -299,6 +355,59 @@ impl EggspireApp {
         let mods = event.keystroke.modifiers;
         // A text field has focus when the root itself is not focused.
         let typing = !self.focus_handle.is_focused(window);
+
+        if mods.control || mods.platform {
+            let z = crate::theme::zoom();
+            match key {
+                "=" | "+" => {
+                    crate::theme::set_zoom(z + 0.1);
+                    cx.notify();
+                    return;
+                }
+                "-" => {
+                    crate::theme::set_zoom(z - 0.1);
+                    cx.notify();
+                    return;
+                }
+                "0" => {
+                    crate::theme::set_zoom(1.0);
+                    cx.notify();
+                    return;
+                }
+                "b" => {
+                    if mods.shift {
+                        self.state.inspector_collapsed = !self.state.inspector_collapsed;
+                    } else {
+                        self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let items = self.state.completion_items().len();
+        if typing && items > 0 && self.state.active_screen != ActiveScreen::Main || (typing && items > 0) {
+            match key {
+                "down" => {
+                    self.state.completion_sel = (self.state.completion_sel + 1) % items;
+                    cx.notify();
+                    return;
+                }
+                "up" => {
+                    self.state.completion_sel = (self.state.completion_sel + items - 1) % items;
+                    cx.notify();
+                    return;
+                }
+                "tab" => {
+                    let sel = self.state.completion_sel;
+                    self.pick_completion(sel, window, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
 
         if (mods.control || mods.platform) && key.eq_ignore_ascii_case("k") {
             self.toggle_search(window, cx);
@@ -395,6 +504,15 @@ impl Focusable for EggspireApp {
 impl Render for EggspireApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = EggspireTheme::for_mode(self.state.theme_mode);
+        if self.applied_theme != Some(self.state.theme_mode) {
+            // The input components read the kit's own theme, so it must follow ours.
+            let mode = match self.state.theme_mode {
+                crate::theme::ThemeMode::Light => gpui_kit::component::ThemeMode::Light,
+                crate::theme::ThemeMode::Dark => gpui_kit::component::ThemeMode::Dark,
+            };
+            gpui_kit::component::Theme::change(mode, None, cx);
+            self.applied_theme = Some(self.state.theme_mode);
+        }
         self.follow_new_messages();
 
         // With a split open the left composer is narrow, so its hint is short.
@@ -417,35 +535,82 @@ impl Render for EggspireApp {
             ActiveScreen::Settings => render_settings_screen(self, &theme, cx),
         };
 
-        let sidebar = crate::views::kit::sidebar(self, &theme, cx);
+        let sidebar = if self.state.sidebar_collapsed {
+            crate::views::chrome::sidebar_strip(self, &theme, cx).into_any_element()
+        } else {
+            crate::views::kit::sidebar(self, &theme, cx).into_any_element()
+        };
+        let mut content = div()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_row()
+            .px(zpx(PANEL_GAP))
+            .pb(zpx(PANEL_GAP))
+            .child(sidebar);
+        if !self.state.sidebar_collapsed {
+            content = content.child(crate::views::chrome::resize_handle("resize-sidebar", Drag::Sidebar, cx));
+        }
+        let content = content.child(div().flex_1().min_w(px(0.0)).h_full().child(body));
+
         let mut root = div()
             .id("eggspire-root")
             .relative()
             .size_full()
             .flex()
-            .flex_row()
-            .p(px(PANEL_GAP))
+            .flex_col()
             .bg(theme.canvas_bg)
             .text_color(theme.text)
             .font_family(FONT_FAMILY)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
-            .child(sidebar)
-            .child(div().flex_1().min_w(px(0.0)).h_full().child(body));
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                let Some(drag) = this.drag else { return };
+                if !ev.dragging() {
+                    this.drag = None;
+                    return;
+                }
+                let z = crate::theme::zoom();
+                let x = f32::from(ev.position.x);
+                match drag {
+                    Drag::Sidebar => {
+                        this.state.sidebar_width = ((x - PANEL_GAP * z) / z).clamp(180.0, 480.0)
+                    }
+                    Drag::Inspector => {
+                        let w = f32::from(window.viewport_size().width);
+                        this.state.inspector_width =
+                            ((w - x - PANEL_GAP * z) / z).clamp(260.0, 640.0)
+                    }
+                }
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(crate::views::chrome::titlebar(self, &theme, cx))
+            .child(content);
+        if !cfg!(target_os = "windows") {
+            root = root.children(crate::views::chrome::edge_grips());
+        }
 
         if let Some(notice) = self.state.status_notice.clone() {
             root = root.child(
                 div()
                     .id("status-toast")
                     .absolute()
-                    .bottom(px(PANEL_GAP + 10.0))
-                    .right(px(PANEL_GAP + 14.0))
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded(px(8.0))
+                    .bottom(zpx(PANEL_GAP + 10.0))
+                    .right(zpx(PANEL_GAP + 14.0))
+                    .px(zpx(12.0))
+                    .py(zpx(6.0))
+                    .rounded(zpx(8.0))
                     .bg(theme.btn_primary_bg)
                     .text_color(theme.btn_primary_fg)
-                    .text_size(px(12.0))
+                    .text_size(zpx(12.0))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state.status_notice = None;

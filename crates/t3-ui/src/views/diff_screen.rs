@@ -1,5 +1,6 @@
 //! Diff screen from the target images: the selected file's lines in the
 //! center panel, "Perubahan" (files, checkpoints, summary, actions) on the right.
+use crate::theme::zpx;
 
 use crate::app::EggspireApp;
 use crate::theme::{BUTTON_RADIUS, EggspireTheme, FONT_FAMILY, PANEL_GAP};
@@ -38,7 +39,7 @@ pub fn render_diff_screen(
     let mut content = body("diff-body");
     match active_diff {
         Some(file_diff) => {
-            let mut code = div().mx(px(-32.0)).flex().flex_col().text_size(px(14.0));
+            let mut code = div().mx(zpx(-32.0)).flex().flex_col().text_size(zpx(14.0));
             for l in file_diff.lines.iter().filter(|l| l.kind != DiffLineKind::Hunk) {
                 let (bg, sign) = match l.kind {
                     DiffLineKind::Added => (Some(theme.diff_add_bg), "+"),
@@ -49,11 +50,11 @@ pub fn render_diff_screen(
                 let mut row = div()
                     .flex()
                     .items_center()
-                    .h(px(26.0))
-                    .pl(px(12.0))
-                    .pr(px(32.0))
-                    .child(line(no).w(px(40.0)).mr(px(20.0)).flex().justify_end().text_color(theme.text_faint))
-                    .child(line(sign).w(px(20.0)).flex_shrink_0())
+                    .h(zpx(26.0))
+                    .pl(zpx(12.0))
+                    .pr(zpx(32.0))
+                    .child(line(no).w(zpx(40.0)).mr(zpx(20.0)).flex().justify_end().text_color(theme.text_faint))
+                    .child(line(sign).w(zpx(20.0)).flex_shrink_0())
                     .child(line(l.content.clone()).whitespace_nowrap().text_color(theme.text));
                 if let Some(bg) = bg {
                     row = row.bg(bg);
@@ -61,7 +62,7 @@ pub fn render_diff_screen(
                 code = code.child(row);
             }
             content = content
-                .child(line(file_diff.path.clone()).text_size(px(15.0)).font_weight(FontWeight::MEDIUM))
+                .child(line(file_diff.path.clone()).text_size(zpx(15.0)).font_weight(FontWeight::MEDIUM))
                 .child(code);
         }
         None => {
@@ -71,7 +72,7 @@ pub fn render_diff_screen(
                 } else {
                     "Belum ada perubahan."
                 })
-                .text_size(px(15.0))
+                .text_size(zpx(15.0))
                 .text_color(theme.text_secondary),
             );
         }
@@ -81,7 +82,7 @@ pub fn render_diff_screen(
         .child(content);
 
     // Right: files, checkpoints, summary, actions.
-    let mut files = div().flex().flex_col().gap(px(4.0)).mx(px(-12.0));
+    let mut files = div().flex().flex_col().gap(zpx(4.0)).mx(zpx(-12.0));
     for f in &detail.changed_files {
         let path = f.path.clone();
         let selected = selected_file.as_deref() == Some(f.path.as_str());
@@ -89,17 +90,17 @@ pub fn render_diff_screen(
             .id(SharedString::from(format!("diff-file-{}", f.path)))
             .flex()
             .items_center()
-            .gap(px(10.0))
-            .h(px(44.0))
-            .px(px(12.0))
-            .rounded(px(10.0))
-            .text_size(px(14.0))
+            .gap(zpx(10.0))
+            .h(zpx(44.0))
+            .px(zpx(12.0))
+            .rounded(zpx(10.0))
+            .text_size(zpx(14.0))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.state.selected_diff_file = Some(path.clone());
                 cx.notify();
             }))
-            .child(line(f.path.clone()).flex_1().min_w(px(0.0)).truncate())
+            .child(line(f.path.clone()).flex_1().min_w(zpx(0.0)).truncate())
             .child(crate::views::kit::add_del(theme, f.additions, f.deletions));
         if selected {
             row = row.bg(theme.active_bg);
@@ -110,7 +111,7 @@ pub fn render_diff_screen(
         files = files.child(row.test_support());
     }
 
-    let mut cps = div().flex().flex_col().gap(px(10.0));
+    let mut cps = div().flex().flex_col().gap(zpx(10.0));
     if !detail.checkpoints.is_empty() {
         cps = cps.child(block_title(theme, "Checkpoint"));
     }
@@ -124,7 +125,7 @@ pub fn render_diff_screen(
         let selected = app.state.selected_checkpoint_id.as_deref() == Some(cp.checkpoint_id.as_str());
         let mut row = div()
             .id(SharedString::from(format!("diff-cp-{}", cp.checkpoint_id)))
-            .rounded(px(BUTTON_RADIUS))
+            .rounded(zpx(BUTTON_RADIUS))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.state.selected_checkpoint_id = Some(cid.clone());
@@ -152,7 +153,7 @@ pub fn render_diff_screen(
 
     let actions = div()
         .flex()
-        .gap(px(8.0))
+        .gap(zpx(8.0))
         .child(
             btn_outline(theme, "btn-revert-turn", "Batalkan turn", Some("U"))
                 .flex_1()
@@ -172,14 +173,14 @@ pub fn render_diff_screen(
                 .test_support(),
         );
 
-    let right = side_panel(theme, 360.0, "Perubahan").child(
+    let right = side_panel(theme, app.state.inspector_width, "Perubahan").child(
         panel_body("diff-panel")
             .child(files)
             .child(cps)
             .child(
                 div()
-                    .text_size(px(14.0))
-                    .line_height(px(21.7))
+                    .text_size(zpx(14.0))
+                    .line_height(zpx(21.7))
                     .text_color(theme.text_secondary)
                     .child(summary),
             )
@@ -191,8 +192,10 @@ pub fn render_diff_screen(
         .flex()
         .flex_row()
         .size_full()
-        .gap(px(PANEL_GAP))
         .font_family(FONT_FAMILY)
         .child(main)
-        .child(right)
+        .children((!app.state.inspector_collapsed).then(|| {
+            crate::views::chrome::resize_handle("resize-inspector", crate::app::Drag::Inspector, cx)
+        }))
+        .children((!app.state.inspector_collapsed).then_some(right))
 }

@@ -1,5 +1,6 @@
 //! Provider screen from the target image: built-in agents, then agents from
 //! the ACP Registry with a search field.
+use crate::theme::zpx;
 
 use crate::app::EggspireApp;
 use crate::theme::{EggspireTheme, FONT_FAMILY};
@@ -12,10 +13,10 @@ use gpui_kit::{
 
 /// The agent's real logo, or an empty slot of the same size when it has none.
 fn logo(theme: &EggspireTheme, id: &str) -> AnyElement {
-    let slot = div().size(px(32.0)).flex_shrink_0().flex().items_center().justify_center();
+    let slot = div().size(zpx(32.0)).flex_shrink_0().flex().items_center().justify_center();
     match crate::assets::agent_logo(id) {
-        Some((path, true)) => slot.child(svg().path(path).size(px(24.0)).text_color(theme.text)).into_any_element(),
-        Some((path, false)) => slot.child(img(path).size(px(24.0))).into_any_element(),
+        Some((path, true)) => slot.child(svg().path(path).size(zpx(24.0)).text_color(theme.text)).into_any_element(),
+        Some((path, false)) => slot.child(img(path).size(zpx(24.0))).into_any_element(),
         None => slot.into_any_element(),
     }
 }
@@ -24,18 +25,18 @@ fn prov_row(theme: &EggspireTheme, id: &str, name: String, detail: String, actio
     div()
         .flex()
         .items_center()
-        .gap(px(16.0))
-        .py(px(14.0))
+        .gap(zpx(16.0))
+        .py(zpx(14.0))
         .child(logo(theme, id))
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(zpx(0.0))
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .child(line(name).text_size(px(15.0)).font_weight(FontWeight::MEDIUM).flex_shrink_0())
-                .child(line(detail).text_size(px(14.0)).text_color(theme.text_secondary).truncate()),
+                .gap(zpx(10.0))
+                .child(line(name).text_size(zpx(15.0)).font_weight(FontWeight::MEDIUM).flex_shrink_0())
+                .child(line(detail).text_size(zpx(14.0)).text_color(theme.text_secondary).truncate()),
         )
         .child(action)
 }
@@ -48,7 +49,7 @@ pub fn render_providers_screen(
     let config = app.state.store.config();
     let acp_agents = app.state.store.acp_agents();
 
-    let mut builtin = div().flex().flex_col().gap(px(4.0)).child(section_title(theme, "Bawaan"));
+    let mut builtin = div().flex().flex_col().gap(zpx(4.0)).child(section_title(theme, "Bawaan"));
     for prov in &config.providers {
         let name = prov.display_name.clone().unwrap_or_else(|| prov.driver.clone());
         let detail = if !prov.enabled {
@@ -80,29 +81,29 @@ pub fn render_providers_screen(
     }
 
     let search = div()
-        .w(px(260.0))
-        .h(px(38.0))
-        .rounded(px(8.0))
+        .w(zpx(260.0))
+        .h(zpx(38.0))
+        .rounded(zpx(8.0))
         .bg(theme.tile_bg)
-        .px(px(4.0))
+        .px(zpx(4.0))
         .flex()
         .items_center()
-        .text_size(px(14.0))
+        .text_size(zpx(14.0))
         .child(Input::new(&app.acp_search_input).id("input-acp-search").appearance(false));
-    let mut registry = div().flex().flex_col().gap(px(4.0)).child(
+    let mut registry = div().flex().flex_col().gap(zpx(4.0)).child(
         div()
             .flex()
             .items_center()
-            .gap(px(12.0))
-            .pb(px(4.0))
+            .gap(zpx(12.0))
+            .pb(zpx(4.0))
             .child(block_title(theme, "Dari ACP Registry").flex_1())
             .child(search),
     );
     if acp_agents.is_empty() {
         registry = registry.child(
             line("Tekan Enter di kolom cari untuk memuat daftar agent.")
-                .py(px(14.0))
-                .text_size(px(14.0))
+                .py(zpx(14.0))
+                .text_size(zpx(14.0))
                 .text_color(theme.text_secondary),
         );
     }
@@ -128,10 +129,10 @@ pub fn render_providers_screen(
 
     let content = body("providers-body").child(
         div()
-            .max_w(px(820.0))
+            .max_w(zpx(820.0))
             .flex()
             .flex_col()
-            .gap(px(28.0))
+            .gap(zpx(28.0))
             .child(builtin)
             .child(registry),
     );

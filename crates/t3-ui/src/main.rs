@@ -72,6 +72,12 @@ fn main() {
                     window_size(),
                     cx,
                 ))),
+                titlebar: Some(gpui_kit::TitlebarOptions {
+                    title: Some("Eggspire Code".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                window_decorations: Some(gpui_kit::WindowDecorations::Client),
                 ..WindowOptions::default()
             };
             let state_for_win = state_cell.clone();

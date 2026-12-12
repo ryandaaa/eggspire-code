@@ -15,7 +15,7 @@ use t3_client::{
     ClientStateStore, ConnectionState, CredentialStore, SavedConnection, T3RpcClient,
     ThreadFrameOutcome, pair_with_server,
 };
-use t3_proto::{AcpRegistryAgent, ModelSelection, commands};
+use t3_proto::{AcpRegistryAgent, commands};
 use tokio::sync::mpsc as tmpsc;
 use tokio::task::JoinHandle;
 
@@ -214,8 +214,7 @@ impl Bridge {
             UiRpcIntent::LaunchThread {
                 project_id,
                 title,
-                provider,
-                model,
+                selection,
                 runtime_mode,
                 branch,
                 base_ref,
@@ -229,7 +228,7 @@ impl Bridge {
                 let payload = commands::launch_thread(
                     &project_id,
                     &title,
-                    &ModelSelection::new(&provider, &model),
+                    &selection,
                     &runtime_mode,
                     "default",
                     strategy,
@@ -296,12 +295,23 @@ impl Bridge {
                 let cmd = commands::thread_runtime_mode_set(&thread_id, &runtime_mode);
                 self.client()?.dispatch_command(cmd).await?;
             }
-            UiRpcIntent::SetModel { thread_id, provider, model } => {
-                let cmd = commands::thread_model_selection_set(
-                    &thread_id,
-                    &ModelSelection::new(&provider, &model),
-                );
+            UiRpcIntent::SetModel { thread_id, selection } => {
+                let cmd = commands::thread_model_selection_set(&thread_id, &selection);
                 self.client()?.dispatch_command(cmd).await?;
+            }
+            UiRpcIntent::SearchFiles { cwd, query } => {
+                let result = self.client()?.projects_search_entries(&cwd, &query, 8).await?;
+                let files = result
+                    .get("entries")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter(|e| e.get("kind").and_then(Value::as_str) == Some("file"))
+                            .filter_map(|e| e.get("path").and_then(Value::as_str).map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let _ = self.events.send(UiEvent::FileResults(files));
             }
             UiRpcIntent::TerminalOpen { thread_id, cwd } => {
                 let client = self.client()?;

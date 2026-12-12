@@ -149,12 +149,12 @@ fn daily_flow_through_the_app_state_and_bridge() {
             .any(|p| p.instance_id == "kiro" && p.enabled && p.status == "ready")
     });
     // Pick Kiro the way the model button does.
-    let mut guard = 0;
-    while state.selected_model_provider != "kiro" {
-        state.cycle_model();
-        guard += 1;
-        assert!(guard < 20, "kiro never offered: {:?}", state.model_choices());
-    }
+    let kiro = state
+        .model_choices()
+        .into_iter()
+        .find(|c| c.provider == "kiro")
+        .unwrap_or_else(|| panic!("kiro never offered: {:?}", state.model_choices()));
+    state.set_model(&kiro.provider, &kiro.model);
 
     // 3. Add the repo as a project from Settings.
     state.new_project_path = repo.to_string_lossy().to_string();

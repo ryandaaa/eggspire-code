@@ -58,6 +58,10 @@ jobs:
         with:
           workspaces: eggspire-code
 
+      - name: Unit tests
+        working-directory: eggspire-code
+        run: cargo test -p t3-proto -p t3-ui --lib
+
       - name: Build release binary
         working-directory: eggspire-code
         run: cargo build --release -p t3-ui --bin eggspire-code

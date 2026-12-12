@@ -250,7 +250,7 @@ async fn ui_e2e_live_composer_approval_and_new_task(cx: &mut TestAppContext) {
         assert!(view.read(app).state.launch_pending);
     });
     let launched: Vec<_> = rx.try_iter().collect();
-    assert!(launched.iter().any(|i| matches!(i, UiRpcIntent::LaunchThread { project_id, text, branch: Some(b), provider, .. }
-        if project_id == "project:repo" && text == "tambah halaman profil" && b.starts_with("eggspire/") && provider == "kiro")),
+    assert!(launched.iter().any(|i| matches!(i, UiRpcIntent::LaunchThread { project_id, text, branch: Some(b), selection, .. }
+        if project_id == "project:repo" && text == "tambah halaman profil" && b.starts_with("eggspire/") && selection.provider == "kiro")),
         "{launched:?}");
 }
