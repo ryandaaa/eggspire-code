@@ -128,6 +128,8 @@ pub struct AppState {
     /// Chosen reasoning-effort choice id; `None` means the model's default.
     pub selected_effort: Option<String>,
     pub menu: Option<Menu>,
+    /// Provider whose models the model menu is listing (defaults to the selected one).
+    pub menu_provider: Option<String>,
     /// Set when a click outside just closed a menu, so its own trigger does not reopen it.
     pub menu_dismissed: Option<(Menu, std::time::Instant)>,
     pub sidebar_collapsed: bool,
@@ -288,6 +290,7 @@ impl AppState {
             permission_mode: "approval-required".to_string(),
             selected_effort: None,
             menu: None,
+            menu_provider: None,
             menu_dismissed: None,
             sidebar_collapsed: false,
             inspector_collapsed: false,
@@ -919,6 +922,7 @@ impl AppState {
         self.selected_model_name = model.to_string();
         self.selected_effort = None;
         self.menu = None;
+        self.menu_provider = None;
         self.push_selection();
     }
 
@@ -954,6 +958,7 @@ impl AppState {
     }
 
     pub fn dismiss_menu(&mut self) {
+        self.menu_provider = None;
         if let Some(m) = self.menu.take() {
             self.menu_dismissed = Some((m, std::time::Instant::now()));
         }

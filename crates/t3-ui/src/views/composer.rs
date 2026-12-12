@@ -20,8 +20,8 @@ fn panel(theme: &EggspireTheme, id: &'static str) -> gpui_kit::Stateful<Div> {
         .absolute()
         .bottom(zpx(38.0))
         .left(zpx(0.0))
-        .min_w(zpx(240.0))
-        .max_h(zpx(340.0))
+        .min_w(zpx(300.0))
+        .max_h(zpx(300.0))
         .overflow_y_scroll()
         .p(zpx(6.0))
         .flex()
@@ -118,12 +118,50 @@ fn model_panel(app: &EggspireApp, theme: &EggspireTheme, cx: &mut Context<Eggspi
             this.state.dismiss_menu();
             cx.notify();
         }));
-    let mut last = String::new();
-    for c in app.state.model_choices() {
-        if c.provider != last {
-            p = p.child(group_label(theme, app.state.agent_name(&c.provider)));
-            last = c.provider.clone();
+    let choices = app.state.model_choices();
+    let mut providers: Vec<String> = Vec::new();
+    for c in &choices {
+        if !providers.contains(&c.provider) {
+            providers.push(c.provider.clone());
         }
+    }
+    let browsing = app
+        .state
+        .menu_provider
+        .clone()
+        .filter(|b| providers.contains(b))
+        .unwrap_or_else(|| app.state.selected_model_provider.clone());
+    let mut tabs = div().flex().flex_row().flex_wrap().gap(zpx(4.0)).p(zpx(4.0)).pb(zpx(6.0));
+    for prov in providers {
+        let active = prov == browsing;
+        let name = app.state.agent_name(&prov);
+        let hover = theme.active_bg;
+        let target = prov.clone();
+        let mut chip = div()
+            .id(SharedString::from(format!("model-tab-{prov}")))
+            .flex()
+            .items_center()
+            .h(zpx(28.0))
+            .px(zpx(10.0))
+            .rounded(zpx(8.0))
+            .border_1()
+            .border_color(theme.border_strong)
+            .text_size(zpx(13.0))
+            .text_color(theme.text)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.menu_provider = Some(target.clone());
+                cx.notify();
+            }))
+            .child(line(name));
+        if active {
+            chip = chip.bg(theme.active_bg).font_weight(FontWeight::MEDIUM);
+        }
+        tabs = tabs.child(chip.test_support());
+    }
+    p = p.child(tabs);
+    for c in choices.into_iter().filter(|c| c.provider == browsing) {
         let selected = app.state.selected_model_provider == c.provider
             && app.state.selected_model_name == c.model;
         let (prov, model) = (c.provider.clone(), c.model.clone());
