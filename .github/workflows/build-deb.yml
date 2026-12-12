@@ -31,7 +31,7 @@ jobs:
       - name: Build server
         working-directory: t3code-cleaned
         run: |
-          npm i -g vite-plus
+          npm i -g pnpm@12.26.0 vite-plus
           vp i
           vp run --filter t3 build
 
